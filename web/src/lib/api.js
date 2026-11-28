@@ -470,11 +470,18 @@ export const addDesktopSync = (grantId, targetDir) =>
     body: JSON.stringify({ grantId, targetDir }),
   })
 
-export const toggleDesktopSync = (id, enabled) =>
+export const toggleDesktopSync = (id, enabled, grantId = null) =>
   request(`/api/desktop/sync/${encodeURIComponent(id)}/toggle`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled }),
+    body: JSON.stringify(grantId ? { enabled, grantId } : { enabled }),
+  })
+
+export const authorizeDesktopSync = (id, grantId) =>
+  request(`/api/desktop/sync/${encodeURIComponent(id)}/authorize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ grantId }),
   })
 
 export const runDesktopSync = (id) =>

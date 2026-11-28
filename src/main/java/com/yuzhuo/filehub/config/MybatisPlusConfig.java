@@ -2,8 +2,12 @@ package com.yuzhuo.filehub.config;
 
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
+import org.apache.ibatis.mapping.DatabaseIdProvider;
+import org.apache.ibatis.mapping.VendorDatabaseIdProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.util.Properties;
 
 /**
  * MyBatis-Plus 的分页插件。
@@ -22,5 +26,16 @@ public class MybatisPlusConfig {
         MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
         interceptor.addInnerInterceptor(new PaginationInnerInterceptor());
         return interceptor;
+    }
+
+    /** 区分 MySQL（CAST AS BINARY）与 H2（CAST AS VARBINARY），保证按完整字节精确比较 */
+    @Bean
+    public DatabaseIdProvider databaseIdProvider() {
+        VendorDatabaseIdProvider provider = new VendorDatabaseIdProvider();
+        Properties props = new Properties();
+        props.setProperty("MySQL", "mysql");
+        props.setProperty("H2", "h2");
+        provider.setProperties(props);
+        return provider;
     }
 }

@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import BaseIcon from './BaseIcon.vue'
 import {
   addDesktopSync,
+  authorizeDesktopSync,
   deleteDesktopSync,
   listDesktopSync,
   pickDesktopSyncFolder,
@@ -19,19 +20,39 @@ const busy = ref(false)
 const picking = ref(false)
 const localDir = ref('')
 const grantId = ref('')
+const reauthorizingRuleId = ref('')
 const targetDir = ref('desktop-sync')
 const error = ref('')
 const hasNativePicker = Boolean(window.chrome?.webview?.postMessage)
 
+async function finishAuthorizeRule(ruleId, pickedGrantId) {
+  busy.value = true
+  try {
+    await authorizeDesktopSync(ruleId, pickedGrantId)
+    toast('已完成本机目录授权确认并恢复同步', 'success')
+    await load()
+  } catch (e) {
+    toast(`授权恢复失败：${e.message}`, 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
 function onWebViewMessage(event) {
   const msg = event?.data
   if (!msg || msg.type !== 'pickedFolder') return
+  const pendingRuleId = reauthorizingRuleId.value
+  reauthorizingRuleId.value = ''
   if (msg.error) {
     error.value = msg.error
     return
   }
   const res = msg.result
   if (res && res.code === 0 && res.data?.grantId) {
+    if (pendingRuleId) {
+      finishAuthorizeRule(pendingRuleId, res.data.grantId)
+      return
+    }
     grantId.value = res.data.grantId
     localDir.value = res.data.localDir || ''
     error.value = ''
@@ -44,6 +65,7 @@ function onWebViewMessage(event) {
 
 async function pickLocalFolder() {
   if (busy.value || picking.value) return
+  reauthorizingRuleId.value = ''
   if (hasNativePicker) {
     window.chrome?.webview?.postMessage({ type: 'pickFolder' })
     return
@@ -58,6 +80,26 @@ async function pickLocalFolder() {
     }
   } catch (e) {
     error.value = e.message || '打开系统目录选择器失败'
+  } finally {
+    picking.value = false
+  }
+}
+
+async function authorizeRule(rule) {
+  if (busy.value || picking.value) return
+  if (hasNativePicker) {
+    reauthorizingRuleId.value = rule.id
+    window.chrome?.webview?.postMessage({ type: 'pickFolder' })
+    return
+  }
+  picking.value = true
+  try {
+    const picked = await pickDesktopSyncFolder()
+    if (picked?.grantId) {
+      await finishAuthorizeRule(rule.id, picked.grantId)
+    }
+  } catch (e) {
+    toast(`授权恢复失败：${e.message}`, 'error')
   } finally {
     picking.value = false
   }
@@ -197,7 +239,14 @@ onBeforeUnmount(() => {
             <div class="rule-meta">
               <strong>{{ rule.localDir }} → /{{ rule.targetDir }}</strong>
               <span>
-                {{ rule.enabled ? '监听中' : '已暂停' }} · 累计同步 {{ rule.syncedFiles }} 个文件
+                {{
+                  rule.authorized === false
+                    ? '待本机授权（已暂停）'
+                    : rule.enabled
+                      ? '监听中'
+                      : '已暂停'
+                }}
+                · 累计同步 {{ rule.syncedFiles }} 个文件
                 <template v-if="rule.lastSyncAt">
                   · 最近：{{ rule.lastSyncAt.slice(0, 19).replace('T', ' ') }}</template
                 >
@@ -208,12 +257,21 @@ onBeforeUnmount(() => {
               <button
                 class="btn btn-ghost btn-sm"
                 type="button"
-                :disabled="busy"
+                :disabled="busy || rule.authorized === false"
                 @click="syncNow(rule)"
               >
                 立即同步
               </button>
-              <button class="btn btn-ghost btn-sm" type="button" @click="toggle(rule)">
+              <button
+                v-if="rule.authorized === false"
+                class="btn btn-primary btn-sm"
+                type="button"
+                :disabled="busy || picking"
+                @click="authorizeRule(rule)"
+              >
+                本机授权恢复
+              </button>
+              <button v-else class="btn btn-ghost btn-sm" type="button" @click="toggle(rule)">
                 {{ rule.enabled ? '暂停' : '启用' }}
               </button>
               <button class="btn btn-danger btn-sm" type="button" @click="remove(rule)">

@@ -555,6 +555,112 @@ class FeatureIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.files[0].fileName").value("sync-note.txt"));
 
+        // 10.4 升级前遗留的旧 sync-rules.json（无授权版本与签名）重启后必须自动暂停并拦截同步，直至本机确认恢复
+        Path legacyDir = syncDir.resolve("legacy-bob");
+        Files.createDirectories(legacyDir);
+        Files.writeString(legacyDir.resolve("unauth.txt"), "legacy-secret", StandardCharsets.UTF_8);
+
+        desktopSyncService.stop();
+        Path rulesFile = DATA_DIR.resolve("sync-rules.json");
+        var ruleNodes = (com.fasterxml.jackson.databind.node.ArrayNode)
+                objectMapper.readTree(rulesFile.toFile());
+        var legacyNode = objectMapper.createObjectNode();
+        legacyNode.put("id", "legacy-rule-bob");
+        legacyNode.put("ownerId", bobId);
+        legacyNode.put("localDir", legacyDir.toAbsolutePath().normalize().toString());
+        legacyNode.put("targetDir", "legacy-target");
+        legacyNode.put("enabled", true);
+        legacyNode.put("syncedFiles", 0);
+        ruleNodes.add(legacyNode);
+        objectMapper.writerWithDefaultPrettyPrinter().writeValue(rulesFile.toFile(), ruleNodes);
+
+        desktopSyncService.start();
+
+        // 已完成授权的新规则重启后保持可用；旧规则自动暂停且未授权
+        mvc.perform(get("/api/desktop/sync")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].authorized").value(true))
+                .andExpect(jsonPath("$.data[0].enabled").value(true));
+
+        mvc.perform(get("/api/desktop/sync")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value("legacy-rule-bob"))
+                .andExpect(jsonPath("$.data[0].authorized").value(false))
+                .andExpect(jsonPath("$.data[0].enabled").value(false));
+
+        // 即使内部或手动触发，未确认授权的旧规则也不会读取并同步文件
+        desktopSyncService.syncRule("legacy-rule-bob");
+        mvc.perform(post("/api/desktop/sync/legacy-rule-bob/run")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(40003));
+        mvc.perform(put("/api/desktop/sync/legacy-rule-bob/toggle")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(40003));
+        mvc.perform(get("/api/file/list")
+                        .param("keyword", "unauth.txt")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(0));
+
+        // 选择不匹配的目录无法恢复；使用本机选择器授权原目录后恢复并持久化
+        String refreshedSecret = Files.readString(DATA_DIR.resolve("desktop-shell.secret"), StandardCharsets.UTF_8).trim();
+        MvcResult wrongGrantRes = mvc.perform(post("/api/desktop/sync/shell-grant")
+                        .header("X-Desktop-Shell-Secret", refreshedSecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"localDir\":\"" + syncDir.toString().replace("\\", "\\\\") + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String wrongGrantId = objectMapper.readTree(wrongGrantRes.getResponse().getContentAsString())
+                .get("data").get("grantId").asText();
+        mvc.perform(post("/api/desktop/sync/legacy-rule-bob/authorize")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grantId\":\"" + wrongGrantId + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(10001));
+
+        MvcResult legacyGrantRes = mvc.perform(post("/api/desktop/sync/shell-grant")
+                        .header("X-Desktop-Shell-Secret", refreshedSecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"localDir\":\"" + legacyDir.toString().replace("\\", "\\\\") + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String legacyGrantId = objectMapper.readTree(legacyGrantRes.getResponse().getContentAsString())
+                .get("data").get("grantId").asText();
+
+        mvc.perform(post("/api/desktop/sync/legacy-rule-bob/authorize")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grantId\":\"" + legacyGrantId + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.authorized").value(true))
+                .andExpect(jsonPath("$.data.enabled").value(true));
+
+        mvc.perform(post("/api/desktop/sync/legacy-rule-bob/run")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/file/tree")
+                        .param("dir", "legacy-target")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.files[0].fileName").value("unauth.txt"));
+
+        // 再次重启，已授权签名仍然有效，无需重复确认
+        desktopSyncService.stop();
+        desktopSyncService.start();
+        mvc.perform(get("/api/desktop/sync")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].authorized").value(true))
+                .andExpect(jsonPath("$.data[0].enabled").value(true));
+
         assertNotNull(desktopSyncService);
     }
 

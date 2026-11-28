@@ -2,6 +2,7 @@ package com.yuzhuo.filehub.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.yuzhuo.filehub.entity.FileInfo;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -96,6 +97,28 @@ public interface FileInfoMapper extends BaseMapper<FileInfo> {
     /** 清空回收站：只删仍在回收站中的行；期间被恢复（status 已变）的返回 0、原样保留 */
     @Update("DELETE FROM file_info WHERE id = #{id} AND status = 2")
     int deleteTrashById(@Param("id") Long id);
+
+    /**
+     * 流式覆盖替换：在同一事务内按所有者与精确路径条件删除旧的已完成行。
+     * 必须按字节比较：MySQL 默认 utf8mb4_general_ci 下 '=' 不区分大小写，
+     * 另一请求把 Report.txt 改名为 report.txt 后仍会被误删；
+     * MySQL 用 CAST(... AS BINARY)（等价变长字节），H2 用 CAST(... AS VARBINARY)（避免 BINARY(1) 截断）。
+     */
+    @Delete("<script>DELETE FROM file_info WHERE id = #{id} AND owner_id = #{ownerId} AND status = 1 "
+            + "<choose>"
+            + "  <when test=\"_databaseId == 'h2'\">"
+            + "    AND CAST(file_name AS VARBINARY) = CAST(#{fileName} AS VARBINARY)"
+            + "    AND CAST(relative_path AS VARBINARY) = CAST(#{relativePath} AS VARBINARY)"
+            + "  </when>"
+            + "  <otherwise>"
+            + "    AND CAST(file_name AS BINARY) = CAST(#{fileName} AS BINARY)"
+            + "    AND CAST(relative_path AS BINARY) = CAST(#{relativePath} AS BINARY)"
+            + "  </otherwise>"
+            + "</choose></script>")
+    int deleteDoneByIdAndPath(@Param("id") Long id,
+                              @Param("ownerId") Long ownerId,
+                              @Param("fileName") String fileName,
+                              @Param("relativePath") String relativePath);
 
     @Update("UPDATE file_info SET status = 2, deleted_at = #{now}, update_time = #{now} "
             + "WHERE id = #{id} AND status = 1")

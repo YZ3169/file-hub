@@ -5,6 +5,8 @@ import com.yuzhuo.filehub.auth.AuthService;
 import com.yuzhuo.filehub.auth.DownloadTicketService;
 import com.yuzhuo.filehub.auth.UserPrincipal;
 import com.yuzhuo.filehub.common.BizException;
+import com.yuzhuo.filehub.common.LockRegistry;
+import com.yuzhuo.filehub.config.StorageProperties;
 import com.yuzhuo.filehub.dto.AuthResponse;
 import com.yuzhuo.filehub.dto.CreateShareRequest;
 import com.yuzhuo.filehub.dto.InitUploadRequest;
@@ -19,13 +21,18 @@ import com.yuzhuo.filehub.entity.DownloadTicket;
 import com.yuzhuo.filehub.entity.FileInfo;
 import com.yuzhuo.filehub.entity.FileShare;
 import com.yuzhuo.filehub.mapper.DownloadTicketMapper;
+import com.yuzhuo.filehub.mapper.FileChunkMapper;
 import com.yuzhuo.filehub.mapper.FileInfoMapper;
 import com.yuzhuo.filehub.mapper.FileShareMapper;
 import com.yuzhuo.filehub.mapper.UserAccountMapper;
 import com.yuzhuo.filehub.service.FileStorageService;
+import com.yuzhuo.filehub.service.FolderService;
 import com.yuzhuo.filehub.service.QuotaService;
 import com.yuzhuo.filehub.service.ShareService;
+import com.yuzhuo.filehub.storage.LocalDiskStorage;
+import com.yuzhuo.filehub.storage.StorageBackend;
 import com.yuzhuo.filehub.util.HashUtil;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -43,14 +50,18 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -127,6 +138,24 @@ class DesktopDatabaseIntegrationTest {
 
     @Autowired
     DownloadTicketMapper downloadTicketMapper;
+
+    @Autowired
+    FolderService folderService;
+
+    @Autowired
+    FileChunkMapper fileChunkMapper;
+
+    @Autowired
+    LocalDiskStorage localDiskStorage;
+
+    @Autowired
+    StorageProperties storageProperties;
+
+    @Autowired
+    LockRegistry lockRegistry;
+
+    @Autowired
+    MeterRegistry meterRegistry;
 
     @Test
     @DisplayName("桌面 H2：注册/大小写登录/分片重传/合并/搜索/下载/清理")
@@ -387,6 +416,349 @@ class DesktopDatabaseIntegrationTest {
         assertNull(ticketService.resolve(uploaded.fileId(), lateRawTicket));
         assertNull(ticketService.resolveForShare(uploaded.fileId(), shareRow.getId(), lateRawTicket));
         assertTrue(downloadTicketMapper.deleteByShareId(shareRow.getId()) >= 0);
+    }
+
+    @Test
+    @DisplayName("桌面 H2：流式覆盖上传期间旧文件被并发删除并占满配额时，新覆盖必须被拒绝且不超配额")
+    void streamOverwriteDoesNotExceedQuotaWhenOldFileConcurrentlyReplaced() throws Exception {
+        AuthResponse registered = authService.register(
+                new RegisterRequest("StreamQuotaRace", "filehub-stream-pass"));
+        UserPrincipal user = new UserPrincipal(
+                registered.user().id(), registered.user().username(), registered.user().role());
+        userAccountMapper.updateQuota(user.id(), 15L, LocalDateTime.now());
+
+        // 1. 先写入 10 字节 a.txt（剩余配额 5 字节）
+        byte[] tenA = "aaaaaaaaaa".getBytes(StandardCharsets.UTF_8);
+        var oldA = service.storeStream("a.txt", "", new ByteArrayInputStream(tenA), user);
+        assertEquals(10L, quotaService.usedBytesFor(user.id()));
+
+        // 2. 启动流式覆盖 a.txt（10 字节），读完前 5 字节后暂停在流读取阶段
+        CountDownLatch midStreamReady = new CountDownLatch(1);
+        CountDownLatch allowStreamFinish = new CountDownLatch(1);
+        InputStream slowOverwriteStream = new InputStream() {
+            private final byte[] data = "0123456789".getBytes(StandardCharsets.UTF_8);
+            private int pos = 0;
+
+            @Override
+            public int read() throws IOException {
+                byte[] b = new byte[1];
+                int n = read(b, 0, 1);
+                return n <= 0 ? -1 : (b[0] & 0xFF);
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (pos >= data.length) {
+                    return -1;
+                }
+                if (pos == 0) {
+                    int n = Math.min(5, len);
+                    System.arraycopy(data, 0, b, off, n);
+                    pos += n;
+                    return n;
+                }
+                midStreamReady.countDown();
+                try {
+                    assertTrue(allowStreamFinish.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                }
+                int n = Math.min(data.length - pos, len);
+                System.arraycopy(data, pos, b, off, n);
+                pos += n;
+                return n;
+            }
+        };
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> overwriteFuture = pool.submit(() ->
+                    service.storeStream("a.txt", "", slowOverwriteStream, user));
+            assertTrue(midStreamReady.await(10, TimeUnit.SECONDS));
+
+            // 3. 并发删除旧 a.txt，并上传 10 字节 b.txt（此时已用 10 / 15）
+            service.delete(oldA.fileId(), user);
+            byte[] tenB = "bbbbbbbbbb".getBytes(StandardCharsets.UTF_8);
+            var bVo = service.storeStream("b.txt", "", new ByteArrayInputStream(tenB), user);
+            assertEquals(10L, quotaService.usedBytesFor(user.id()));
+
+            // 4. 放行慢流：由于旧 a.txt 已不存在、当前已用 10 字节，10 字节覆盖将超过 15 字节配额，必须被 41001 拒绝
+            allowStreamFinish.countDown();
+            ExecutionException execEx = assertThrows(ExecutionException.class, overwriteFuture::get);
+            assertTrue(execEx.getCause() instanceof BizException);
+            assertEquals(41001, ((BizException) execEx.getCause()).getCode());
+            assertEquals(10L, quotaService.usedBytesFor(user.id()));
+
+            // 5. 合法场景：再写 5 字节 c.txt（15/15），同路径覆盖 b.txt（10->10）应成功；若覆盖成 12 字节则失败且原 b.txt 保留
+            service.storeStream("c.txt", "", new ByteArrayInputStream("ccccc".getBytes(StandardCharsets.UTF_8)), user);
+            assertEquals(15L, quotaService.usedBytesFor(user.id()));
+
+            var replacedB = service.storeStream("b.txt", "",
+                    new ByteArrayInputStream("BBBBBBBBBB".getBytes(StandardCharsets.UTF_8)), user);
+            assertEquals(15L, quotaService.usedBytesFor(user.id()));
+
+            BizException overEx = assertThrows(BizException.class, () -> service.storeStream(
+                    "b.txt", "", new ByteArrayInputStream("123456789012".getBytes(StandardCharsets.UTF_8)), user));
+            assertEquals(41001, overEx.getCode());
+            assertEquals(15L, quotaService.usedBytesFor(user.id()));
+            assertEquals(FileInfo.STATUS_DONE, service.requireInfo(replacedB.fileId(), user).getStatus());
+            assertNotNull(bVo);
+        } finally {
+            allowStreamFinish.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("桌面 H2：条件删除按完整字节精确比较文件名与路径，并发仅大小写改名不会被误删")
+    void deleteDoneByIdAndPathComparesBytesAndProtectsRenamedFile() throws Exception {
+        AuthResponse registered = authService.register(
+                new RegisterRequest("CaseDeleteRace", "filehub-case-pass"));
+        UserPrincipal user = new UserPrincipal(
+                registered.user().id(), registered.user().username(), registered.user().role());
+        userAccountMapper.updateQuota(user.id(), 15L, LocalDateTime.now());
+
+        // 1. 验证按完整字节比较：大小写不同、以及第 1 个字符相同但后续字节不同的长文件名都不得命中
+        String longName = "report_prefix_A.txt";
+        String longRel = "Docs/" + longName;
+        var longVo = service.storeStream(longName, longRel,
+                new ByteArrayInputStream("12345".getBytes(StandardCharsets.UTF_8)), user);
+        FileInfo longRow = service.requireInfo(longVo.fileId(), user);
+
+        assertEquals(0, fileInfoMapper.deleteDoneByIdAndPath(
+                longRow.getId(), user.id(), "Report_prefix_A.txt", "Docs/Report_prefix_A.txt"));
+        assertEquals(0, fileInfoMapper.deleteDoneByIdAndPath(
+                longRow.getId(), user.id(), longName, "docs/" + longName));
+        assertEquals(0, fileInfoMapper.deleteDoneByIdAndPath(
+                longRow.getId(), user.id(), "report_prefix_B.txt", longRel));
+        assertEquals(1, fileInfoMapper.deleteDoneByIdAndPath(
+                longRow.getId(), user.id(), longName, longRel));
+
+        // 2. 并发改名场景：上传 10 字节 Docs/Report.txt，流式覆盖 Docs/Report.txt 过程中被并发改名为 Docs/report.txt
+        var origVo = service.storeStream("Report.txt", "Docs/Report.txt",
+                new ByteArrayInputStream("0123456789".getBytes(StandardCharsets.UTF_8)), user);
+        assertEquals(10L, quotaService.usedBytesFor(user.id()));
+
+        CountDownLatch midStreamReady = new CountDownLatch(1);
+        CountDownLatch allowFinish = new CountDownLatch(1);
+        InputStream slowStream = new InputStream() {
+            private final byte[] data = "abcdefghij".getBytes(StandardCharsets.UTF_8);
+            private int pos = 0;
+
+            @Override
+            public int read() throws IOException {
+                byte[] b = new byte[1];
+                int n = read(b, 0, 1);
+                return n <= 0 ? -1 : (b[0] & 0xFF);
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (pos >= data.length) {
+                    return -1;
+                }
+                if (pos == 0) {
+                    int n = Math.min(5, len);
+                    System.arraycopy(data, 0, b, off, n);
+                    pos += n;
+                    return n;
+                }
+                midStreamReady.countDown();
+                try {
+                    assertTrue(allowFinish.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                }
+                int n = Math.min(data.length - pos, len);
+                System.arraycopy(data, pos, b, off, n);
+                pos += n;
+                return n;
+            }
+        };
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> overwriteFuture = pool.submit(() ->
+                    service.storeStream("Report.txt", "Docs/Report.txt", slowStream, user));
+            assertTrue(midStreamReady.await(10, TimeUnit.SECONDS));
+
+            // 另一请求将 Docs/Report.txt 改名为 Docs/report.txt
+            folderService.moveFile(origVo.fileId(), "Docs", "report.txt", user);
+            allowFinish.countDown();
+
+            // 原先查到的 Docs/Report.txt 现已改名为 Docs/report.txt：条件删除不能误删 report.txt，
+            // 且在 15 字节配额下新上传 10 字节 Docs/Report.txt 被 41001 拒绝，Docs/report.txt 完好保留。
+            ExecutionException execEx = assertThrows(ExecutionException.class, overwriteFuture::get);
+            assertTrue(execEx.getCause() instanceof BizException);
+            assertEquals(41001, ((BizException) execEx.getCause()).getCode());
+
+            FileInfo preserved = service.requireInfo(origVo.fileId(), user);
+            assertEquals("report.txt", preserved.getFileName());
+            assertEquals("Docs/report.txt", preserved.getRelativePath());
+            assertEquals(10L, quotaService.usedBytesFor(user.id()));
+        } finally {
+            allowFinish.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("桌面 H2：对象已写入存储但配额事务尚未开始期间发生删旧占满或仅大小写改名时，仍保证配额与物理清理正确")
+    void streamOverwriteHandlesRaceAfterObjectPutBeforeQuotaTransaction() throws Exception {
+        AuthResponse registered = authService.register(
+                new RegisterRequest("PostPutRace", "filehub-postput-pass"));
+        UserPrincipal user = new UserPrincipal(
+                registered.user().id(), registered.user().username(), registered.user().role());
+        userAccountMapper.updateQuota(user.id(), 15L, LocalDateTime.now());
+
+        AtomicReference<CountDownLatch> putStarted = new AtomicReference<>();
+        AtomicReference<CountDownLatch> allowQuotaTx = new AtomicReference<>();
+        AtomicReference<String> writtenPath = new AtomicReference<>();
+
+        StorageBackend hookedBackend = new StorageBackend() {
+            @Override
+            public void put(String relativePath, Path source) throws IOException {
+                localDiskStorage.put(relativePath, source);
+                writtenPath.set(relativePath);
+                CountDownLatch started = putStarted.get();
+                if (started != null) {
+                    started.countDown();
+                }
+                CountDownLatch allow = allowQuotaTx.get();
+                if (allow != null) {
+                    try {
+                        if (!allow.await(10, TimeUnit.SECONDS)) {
+                            throw new IOException("Timed out waiting to enter quota transaction");
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(e);
+                    }
+                }
+            }
+
+            @Override
+            public InputStream open(String relativePath) throws IOException {
+                return localDiskStorage.open(relativePath);
+            }
+
+            @Override
+            public InputStream openRange(String relativePath, long offset, long length) throws IOException {
+                return localDiskStorage.openRange(relativePath, offset, length);
+            }
+
+            @Override
+            public boolean exists(String relativePath) {
+                return localDiskStorage.exists(relativePath);
+            }
+
+            @Override
+            public long size(String relativePath) {
+                return localDiskStorage.size(relativePath);
+            }
+
+            @Override
+            public boolean delete(String relativePath) {
+                return localDiskStorage.delete(relativePath);
+            }
+
+            @Override
+            public List<String> listFilePaths() {
+                return localDiskStorage.listFilePaths();
+            }
+
+            @Override
+            public boolean fileOlderThan(String relativePath, Duration age) {
+                return localDiskStorage.fileOlderThan(relativePath, age);
+            }
+
+            @Override
+            public String backendName() {
+                return localDiskStorage.backendName();
+            }
+        };
+
+        FileStorageService hookedService = new FileStorageService(
+                fileInfoMapper, fileChunkMapper, localDiskStorage, hookedBackend,
+                storageProperties, lockRegistry, meterRegistry);
+        hookedService.setQuotaService(quotaService);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            // 场景 1：对象已 put 落盘、配额事务尚未开始期间，并发删旧 a.txt 并上传 b.txt
+            var oldA = service.storeStream("a.txt", "",
+                    new ByteArrayInputStream("aaaaaaaaaa".getBytes(StandardCharsets.UTF_8)), user);
+            assertEquals(10L, quotaService.usedBytesFor(user.id()));
+
+            CountDownLatch started1 = new CountDownLatch(1);
+            CountDownLatch allow1 = new CountDownLatch(1);
+            putStarted.set(started1);
+            allowQuotaTx.set(allow1);
+            writtenPath.set(null);
+
+            Future<?> future1 = pool.submit(() -> hookedService.storeStream(
+                    "a.txt", "", new ByteArrayInputStream("1111111111".getBytes(StandardCharsets.UTF_8)), user));
+            assertTrue(started1.await(10, TimeUnit.SECONDS));
+
+            String path1 = writtenPath.get();
+            assertNotNull(path1);
+            assertTrue(localDiskStorage.exists(path1), "物理对象应已写入存储，但配额事务尚未开始");
+
+            service.delete(oldA.fileId(), user);
+            var bVo = service.storeStream("b.txt", "",
+                    new ByteArrayInputStream("bbbbbbbbbb".getBytes(StandardCharsets.UTF_8)), user);
+            assertEquals(10L, quotaService.usedBytesFor(user.id()));
+
+            allow1.countDown();
+            ExecutionException ex1 = assertThrows(ExecutionException.class, future1::get);
+            assertTrue(ex1.getCause() instanceof BizException);
+            assertEquals(41001, ((BizException) ex1.getCause()).getCode());
+            assertEquals(10L, quotaService.usedBytesFor(user.id()));
+            assertFalse(localDiskStorage.exists(path1), "事务失败后刚写入的孤儿物理对象必须已被清理");
+
+            // 场景 2：对象已 put 落盘、配额事务尚未开始期间，Docs/Report.txt 被并发改名为 Docs/report.txt
+            service.delete(bVo.fileId(), user);
+            var reportVo = service.storeStream("Report.txt", "Docs/Report.txt",
+                    new ByteArrayInputStream("2222222222".getBytes(StandardCharsets.UTF_8)), user);
+            assertEquals(10L, quotaService.usedBytesFor(user.id()));
+
+            CountDownLatch started2 = new CountDownLatch(1);
+            CountDownLatch allow2 = new CountDownLatch(1);
+            putStarted.set(started2);
+            allowQuotaTx.set(allow2);
+            writtenPath.set(null);
+
+            Future<?> future2 = pool.submit(() -> hookedService.storeStream(
+                    "Report.txt", "Docs/Report.txt",
+                    new ByteArrayInputStream("3333333333".getBytes(StandardCharsets.UTF_8)), user));
+            assertTrue(started2.await(10, TimeUnit.SECONDS));
+
+            String path2 = writtenPath.get();
+            assertNotNull(path2);
+            assertTrue(localDiskStorage.exists(path2));
+
+            folderService.moveFile(reportVo.fileId(), "Docs", "report.txt", user);
+            allow2.countDown();
+
+            ExecutionException ex2 = assertThrows(ExecutionException.class, future2::get);
+            assertTrue(ex2.getCause() instanceof BizException);
+            assertEquals(41001, ((BizException) ex2.getCause()).getCode());
+            assertFalse(localDiskStorage.exists(path2));
+
+            FileInfo preserved = service.requireInfo(reportVo.fileId(), user);
+            assertEquals("report.txt", preserved.getFileName());
+            assertEquals("Docs/report.txt", preserved.getRelativePath());
+            assertEquals(FileInfo.STATUS_DONE, preserved.getStatus());
+            assertEquals(10L, quotaService.usedBytesFor(user.id()));
+        } finally {
+            CountDownLatch cur = allowQuotaTx.get();
+            if (cur != null) {
+                cur.countDown();
+            }
+            pool.shutdownNow();
+        }
     }
 
     @Test

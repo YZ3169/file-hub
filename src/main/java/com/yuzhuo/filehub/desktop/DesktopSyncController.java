@@ -44,7 +44,10 @@ public class DesktopSyncController {
     public record ShellGrantRequest(@NotBlank String localDir) {
     }
 
-    public record ToggleSyncRequest(@NotNull Boolean enabled) {
+    public record ToggleSyncRequest(@NotNull Boolean enabled, String grantId) {
+    }
+
+    public record AuthorizeSyncRequest(@NotBlank(message = "请先通过系统目录选择器确认授权目录") String grantId) {
     }
 
     @GetMapping
@@ -85,7 +88,15 @@ public class DesktopSyncController {
     public Result<SyncRule> toggle(@PathVariable String id,
                                    @Valid @RequestBody ToggleSyncRequest req,
                                    @AuthenticationPrincipal UserPrincipal user) {
-        return Result.ok(syncService.toggleRule(id, req.enabled(), user));
+        return Result.ok(syncService.toggleRule(id, req.enabled(), req.grantId(), user));
+    }
+
+    /** 为升级前遗留的旧同步规则补充本机目录选择器授权确认并恢复 */
+    @PostMapping("/{id}/authorize")
+    public Result<SyncRule> authorize(@PathVariable String id,
+                                      @Valid @RequestBody AuthorizeSyncRequest req,
+                                      @AuthenticationPrincipal UserPrincipal user) {
+        return Result.ok(syncService.authorizeRule(id, req.grantId(), user));
     }
 
     @PostMapping("/{id}/run")

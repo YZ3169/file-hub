@@ -1130,78 +1130,81 @@ public class FileStorageService {
             }
             String hash = HexFormat.of().formatHex(digest.digest());
 
-            if (size > existingReplacedBytes) {
-                checkQuota(user, size - existingReplacedBytes);
-            }
-
             final Path mergedFile = merged;
             final long finalSize = size;
             int chunkSize = (int) Math.max(1, props.getChunkSize());
             int chunkTotal = calcChunkTotal(finalSize, chunkSize);
             String newFileId = UUID.randomUUID().toString();
             LocalDateTime now = LocalDateTime.now();
+            String rel = relativePath == null ? "" : relativePath;
+            List<FileInfo> deletedOlds = new ArrayList<>();
 
-            String pathLockKey = "path:" + user.id() + ":"
-                    + com.yuzhuo.filehub.util.PathUtil.effectivePath(fileName, relativePath);
-            FileInfo inserted = locks.write(pathLockKey, () -> {
-                List<FileInfo> currentSamePath = findByExactPath(user.id(), fileName, relativePath);
-                long currentReplacedBytes = currentSamePath.stream().mapToLong(FileInfo::getFileSize).sum();
-
-                FileInfo created = locks.write(contentKey(hash, finalSize), () ->
-                        locks.read(GC_LOCK, () -> {
-                            // 这里已经收完并复算了全部字节，跨账号复用物理文件是安全的（上传后去重）
-                            FileInfo done = findUsableDone(hash, finalSize);
-                            String path;
-                            boolean newlyStored = false;
-                            if (done != null) {
-                                deleteQuietly(mergedFile);
-                                path = done.getStoragePath();
-                            } else {
-                                newlyStored = true;
-                                path = chunkStorage.buildRelativePath(newFileId);
-                                try {
-                                    objectStorage.put(path, mergedFile);
-                                } catch (IOException e) {
-                                    deleteQuietly(mergedFile);
-                                    throw new BizException(20005, "写入存储失败：" + e.getMessage());
-                                }
-                            }
-                            FileInfo row = new FileInfo();
-                            row.setFileId(newFileId);
-                            row.setFileName(fileName);
-                            row.setRelativePath(relativePath == null ? "" : relativePath);
-                            row.setFileSize(finalSize);
-                            row.setFileHash(hash);
-                            row.setChunkSize(chunkSize);
-                            row.setChunkTotal(chunkTotal);
-                            row.setStoragePath(path);
-                            row.setStatus(FileInfo.STATUS_DONE);
-                            row.setOwnerId(user.id());
-                            row.setCreateTime(now);
-                            row.setUpdateTime(now);
+            FileInfo inserted = locks.write(contentKey(hash, finalSize), () ->
+                    locks.read(GC_LOCK, () -> {
+                        // 这里已经收完并复算了全部字节，跨账号复用物理文件是安全的（上传后去重）
+                        FileInfo done = findUsableDone(hash, finalSize);
+                        String path;
+                        boolean newlyStored = false;
+                        if (done != null) {
+                            deleteQuietly(mergedFile);
+                            path = done.getStoragePath();
+                        } else {
+                            newlyStored = true;
+                            path = chunkStorage.buildRelativePath(newFileId);
                             try {
-                                // 同路径旧文件稍后会被替换，按当前锁内真实旧占用扣减后原子预留配额
-                                allocateReplacingAndRun(user, finalSize, currentReplacedBytes,
-                                        () -> fileInfoMapper.insert(row));
-                            } catch (RuntimeException e) {
-                                // 刚写入的对象还没有任何引用（内容锁内无人能复用），立即回收
-                                if (newlyStored) {
-                                    objectStorage.delete(path);
-                                }
-                                throw e;
+                                objectStorage.put(path, mergedFile);
+                            } catch (IOException e) {
+                                deleteQuietly(mergedFile);
+                                throw new BizException(20005, "写入存储失败：" + e.getMessage());
                             }
-                            return row;
-                        }));
+                        }
+                        FileInfo row = new FileInfo();
+                        row.setFileId(newFileId);
+                        row.setFileName(fileName);
+                        row.setRelativePath(rel);
+                        row.setFileSize(finalSize);
+                        row.setFileHash(hash);
+                        row.setChunkSize(chunkSize);
+                        row.setChunkTotal(chunkTotal);
+                        row.setStoragePath(path);
+                        row.setStatus(FileInfo.STATUS_DONE);
+                        row.setOwnerId(user.id());
+                        row.setCreateTime(now);
+                        row.setUpdateTime(now);
+                        try {
+                            // 在同一用户行锁事务内重新定位并删除旧记录，再汇总配额并插入新记录；
+                            // 失败时整个事务回滚，旧记录保留，刚上传的新物理文件立即清理。
+                            replaceAndAllocate(
+                                    user,
+                                    finalSize,
+                                    () -> {
+                                        deletedOlds.clear();
+                                        for (FileInfo old : findByExactPath(user.id(), fileName, rel)) {
+                                            if (fileInfoMapper.deleteDoneByIdAndPath(
+                                                    old.getId(), user.id(), fileName, rel) > 0) {
+                                                deletedOlds.add(old);
+                                            }
+                                        }
+                                    },
+                                    () -> fileInfoMapper.insert(row));
+                        } catch (RuntimeException e) {
+                            deletedOlds.clear();
+                            // 刚写入的对象还没有任何引用（内容锁内无人能复用），立即回收
+                            if (newlyStored) {
+                                objectStorage.delete(path);
+                            }
+                            throw e;
+                        }
+                        return row;
+                    }));
 
-                for (FileInfo old : currentSamePath) {
-                    try {
-                        delete(old.getFileId(), user);
-                    } catch (RuntimeException e) {
-                        log.warn("覆盖旧文件失败 oldId={}", old.getFileId(), e);
-                    }
+            for (FileInfo old : deletedOlds) {
+                try {
+                    releasePhysicalIfUnreferenced(old);
+                } catch (RuntimeException e) {
+                    log.warn("清理被覆盖旧文件物理引用失败 oldId={}", old.getFileId(), e);
                 }
-                return created;
-            });
+            }
             return FileVO.from(inserted);
         } catch (IOException e) {
             deleteQuietly(merged);
@@ -1238,12 +1241,15 @@ public class FileStorageService {
         return quotaService.allocate(user, additionalBytes, action);
     }
 
-    private <T> T allocateReplacingAndRun(UserPrincipal user, long newBytes, long replacedBytes,
-                                          Supplier<T> action) {
+    private <T> T replaceAndAllocate(UserPrincipal user, long newBytes,
+                                       Runnable beforeCheck, Supplier<T> action) {
         if (quotaService == null) {
+            if (beforeCheck != null) {
+                beforeCheck.run();
+            }
             return action.get();
         }
-        return quotaService.allocateReplacing(user, newBytes, replacedBytes, action);
+        return quotaService.replaceAndAllocate(user, newBytes, beforeCheck, action);
     }
 
     /**

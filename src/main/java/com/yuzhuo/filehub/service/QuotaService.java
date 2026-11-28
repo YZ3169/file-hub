@@ -92,47 +92,44 @@ public class QuotaService {
      * @param insert          写入动作，必须在本方法内完成（返回前即提交）
      */
     public <T> T allocate(UserPrincipal user, long additionalBytes, Supplier<T> insert) {
-        return allocateReplacing(user, additionalBytes, 0L, insert);
+        return replaceAndAllocate(user, additionalBytes, null, insert);
     }
 
     /**
-     * 原子预留空间：在一个数据库事务里先锁住用户行，再汇总用量、检查余额、执行写入。
+     * 原子替换并预留空间：在一个数据库事务里先锁住用户行，执行旧记录清理（若提供），
+     * 再汇总当前真实用量、检查余额并写入新记录。
      *
-     * <p>单独调用 {@link #checkCanAllocate} 再插入是「先查后写」：同一账号的两个请求可以
-     * 同时读到同一份余额并都通过。这里把写入动作（插入占用配额的 file_info 行）放进同一事务，
-     * 行锁让同一用户的预留串行化，提交后下一个请求才能汇总到新行。
-     * 跨实例同样有效，因为串行化点在数据库而不是 JVM。</p>
+     * <p>如果先在事务外估算待删除旧文件的大小，并发请求把旧文件删掉并占满配额后，
+     * 过期抵扣值就会让总用量突破配额上限。把「删除旧行 + 汇总用量 + 校验 + 插入新行」
+     * 放进同一事务，配额抵扣永远与实际释放的字节一致；校验不通过时整个事务回滚，
+     * 旧记录也会原样保留。</p>
      *
-     * @param newBytes      新文件字节数；≤ 0 时不做检查，只执行写入
-     * @param replacedBytes 将要同路径替换并删除的旧文件字节数
-     * @param insert        写入动作，必须在本方法内完成（返回前即提交）
+     * @param newBytes    新文件字节数；≤ 0 时不做配额检查
+     * @param beforeCheck 同事务内先于用量汇总执行的动作（如删除被覆盖的旧记录），可为 null
+     * @param insert      写入动作，必须在本方法内完成（返回前即提交）
      */
-    public <T> T allocateReplacing(UserPrincipal user, long newBytes, long replacedBytes, Supplier<T> insert) {
-        if (user == null || newBytes <= 0 || quotaBytesFor(user.id()) < 0) {
-            return insert.get();
-        }
+    public <T> T replaceAndAllocate(UserPrincipal user, long newBytes,
+                                    Runnable beforeCheck, Supplier<T> insert) {
         if (transactionTemplate == null) {
-            // 没有事务管理器（纯单元测试）：退化为先查后写
-            checkProjected(user.id(), newBytes, replacedBytes);
+            if (beforeCheck != null) {
+                beforeCheck.run();
+            }
+            if (user != null && newBytes > 0) {
+                checkCanAllocate(user, newBytes);
+            }
             return insert.get();
         }
         return transactionTemplate.execute(status -> {
-            userMapper.lockForQuota(user.id());
-            checkProjected(user.id(), newBytes, replacedBytes);
+            if (user != null && user.id() != null) {
+                userMapper.lockForQuota(user.id());
+            }
+            if (beforeCheck != null) {
+                beforeCheck.run();
+            }
+            if (user != null && newBytes > 0) {
+                checkCanAllocate(user, newBytes);
+            }
             return insert.get();
         });
-    }
-
-    private void checkProjected(Long userId, long newBytes, long replacedBytes) {
-        long quota = quotaBytesFor(userId);
-        if (quota < 0) {
-            return;
-        }
-        long used = usedBytesFor(userId);
-        long projected = Math.max(0L, used - Math.max(0L, replacedBytes)) + newBytes;
-        if (projected > quota) {
-            throw new BizException(41001,
-                    "存储空间不足：已用 " + used + " 字节，新增 " + newBytes + " 字节将超过配额 " + quota + " 字节");
-        }
     }
 }
