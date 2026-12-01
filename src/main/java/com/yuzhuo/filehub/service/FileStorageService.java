@@ -17,12 +17,14 @@ import com.yuzhuo.filehub.entity.FileChunk;
 import com.yuzhuo.filehub.entity.FileInfo;
 import com.yuzhuo.filehub.mapper.FileChunkMapper;
 import com.yuzhuo.filehub.mapper.FileInfoMapper;
+import com.yuzhuo.filehub.rag.FileLifecycleEvent;
 import com.yuzhuo.filehub.storage.LocalDiskStorage;
 import com.yuzhuo.filehub.storage.StorageBackend;
 import com.yuzhuo.filehub.util.HashUtil;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -42,7 +44,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -74,10 +78,16 @@ public class FileStorageService {
     private final LockRegistry locks;
     private final MeterRegistry meters;
     private QuotaService quotaService;
+    private ApplicationEventPublisher eventPublisher;
 
     @Autowired(required = false)
     public void setQuotaService(QuotaService quotaService) {
         this.quotaService = quotaService;
+    }
+
+    @Autowired(required = false)
+    public void setEventPublisher(ApplicationEventPublisher eventPublisher) {
+        this.eventPublisher = eventPublisher;
     }
 
     @Autowired
@@ -154,11 +164,22 @@ public class FileStorageService {
         // --- 情况 1：秒传 ---
         // 同一份内容的「新增引用」和「删除最后一条引用」必须互斥：否则删除方刚数完
         // 引用为 0，秒传方又插进来一条指向同一物理文件的记录，就会得到一条打不开的完成记录。
+        FileInfo[] instantRow = new FileInfo[1];
         InitUploadResponse instant = locks.write(contentKey(fileHash, req.fileSize()), () ->
                 // 再套一个读锁挡住「孤儿成品回收」：否则回收任务可能刚数完引用为 0，
                 // 本请求就插入了新引用，随后回收把这份仍被引用的物理文件删掉。
                 locks.read(GC_LOCK, () -> {
-                    FileInfo done = findUsableDoneForOwner(fileHash, req.fileSize(), user);
+                    List<FileInfo> candidates = fileInfoMapper.findDoneListByOwnerAndHashAndSize(
+                            fileHash, req.fileSize(), user.id(), user.isAdmin());
+                    FileInfo exactSame = findExactSameIntact(
+                            candidates, req.fileName(), req.relativePath(), user);
+                    if (exactSame != null) {
+                        log.info("秒传幂等命中同路径已有完成文件：{} -> 复用 fileId={}",
+                                req.fileName(), exactSame.getFileId());
+                        return new InitUploadResponse(
+                                exactSame.getFileId(), true, chunkSize, chunkTotal, req.fileSize(), List.of());
+                    }
+                    FileInfo done = firstIntact(candidates);
                     if (done == null) {
                         return null;
                     }
@@ -169,11 +190,15 @@ public class FileStorageService {
                     row.setStoragePath(done.getStoragePath());
                     allocateAndRun(user, req.fileSize(), () -> fileInfoMapper.insert(row));
                     log.info("秒传命中：{} -> 复用 {}", req.fileName(), done.getStoragePath());
+                    instantRow[0] = row;
                     return new InitUploadResponse(newFileId, true, chunkSize, chunkTotal, req.fileSize(), List.of());
                 }));
         if (instant != null) {
-            meters.counter("filehub.upload.instant_hits").increment();
-            meters.counter("filehub.upload.instant_bytes").increment(req.fileSize());
+            if (instantRow[0] != null) {
+                publishEvent(FileLifecycleEvent.Type.READY, instantRow[0]);
+                meters.counter("filehub.upload.instant_hits").increment();
+                meters.counter("filehub.upload.instant_bytes").increment(req.fileSize());
+            }
             return instant;
         }
 
@@ -365,6 +390,8 @@ public class FileStorageService {
      *   <li><b>完成动作幂等</b>：markDone 带 status=0 条件，两个请求同时点完成只有一个能生效。</li>
      * </ul>
      */
+    private record CompleteOutcome(FileVO vo, FileInfo newlyCompleted) {}
+
     public FileVO complete(String fileId, UserPrincipal user) {
         LocalDiskStorage.requireSafeId(fileId);
         // 写锁覆盖整个「检查 -> 合并 -> markDone -> 删分片」过程。
@@ -373,7 +400,11 @@ public class FileStorageService {
         // 锁释放时数据库状态已经对其他线程可见，不会出现「锁放了但事务还没提交」的窗口。
         long start = System.nanoTime();
         try {
-            FileVO done = locks.write(fileId, () -> doComplete(fileId, user));
+            CompleteOutcome outcome = locks.write(fileId, () -> doComplete(fileId, user));
+            if (outcome.newlyCompleted() != null) {
+                publishEvent(FileLifecycleEvent.Type.READY, outcome.newlyCompleted());
+            }
+            FileVO done = outcome.vo();
             meters.counter("filehub.upload.completed").increment();
             meters.counter("filehub.upload.merge_bytes").increment(done.fileSize());
             return done;
@@ -386,7 +417,7 @@ public class FileStorageService {
         }
     }
 
-    private FileVO doComplete(String fileId, UserPrincipal user) {
+    private CompleteOutcome doComplete(String fileId, UserPrincipal user) {
         FileInfo info = requireInfo(fileId, user);
 
         if (info.getStatus() == FileInfo.STATUS_DONE) {
@@ -395,7 +426,7 @@ public class FileStorageService {
                 throw new BizException(20007, "文件已完成但物理内容缺失或大小不符，无法合并/下载");
             }
             log.info("文件 {} 已经是完成态，直接返回", fileId);
-            return FileVO.from(info);
+            return new CompleteOutcome(FileVO.from(info), null);
         }
 
         // 以磁盘为准判断齐没齐：数据库说传过、但文件丢了（比如被清理过），
@@ -533,7 +564,7 @@ public class FileStorageService {
 
         FileInfo after = requireInfo(fileId, user);
         log.info("文件 {} 合并完成：{} 字节，{} 片，hash={}", fileId, actualSize, info.getChunkTotal(), actualHash);
-        return FileVO.from(after);
+        return new CompleteOutcome(FileVO.from(after), after);
     }
 
     // ==================================================================
@@ -646,6 +677,16 @@ public class FileStorageService {
         return info;
     }
 
+    /** 供知识库/内部 RAG 鉴权后只读读取：仅校验状态为已完成，权限由调用方负责 */
+    public FileInfo findDoneUnchecked(String fileId) {
+        LocalDiskStorage.requireSafeId(fileId);
+        FileInfo info = findInfo(fileId);
+        if (info == null || info.getStatus() != FileInfo.STATUS_DONE) {
+            return null;
+        }
+        return info;
+    }
+
     private boolean canAccess(FileInfo info, UserPrincipal user) {
         if (user == null) {
             return false;
@@ -701,12 +742,33 @@ public class FileStorageService {
     private FileInfo findUsableDoneForOwner(String hash, long size, UserPrincipal user) {
         List<FileInfo> doneList = fileInfoMapper.findDoneListByOwnerAndHashAndSize(
                 hash.toLowerCase(), size, user.id(), user.isAdmin());
+        return firstIntact(doneList);
+    }
+
+    private FileInfo firstIntact(List<FileInfo> doneList) {
         for (FileInfo done : doneList) {
             if (isStorageIntact(done)) {
                 return done;
             }
             log.warn("已完成记录 {} 的物理文件缺失或大小不符，跳过：{}",
                     done.getFileId(), done.getStoragePath());
+        }
+        return null;
+    }
+
+    private FileInfo findExactSameIntact(List<FileInfo> doneList,
+                                         String fileName,
+                                         String relativePath,
+                                         UserPrincipal user) {
+        String reqRel = relativePath == null ? "" : relativePath;
+        for (FileInfo done : doneList) {
+            String doneRel = done.getRelativePath() == null ? "" : done.getRelativePath();
+            if (Objects.equals(done.getOwnerId(), user.id())
+                    && Objects.equals(fileName, done.getFileName())
+                    && reqRel.equals(doneRel)
+                    && isStorageIntact(done)) {
+                return done;
+            }
         }
         return null;
     }
@@ -845,20 +907,23 @@ public class FileStorageService {
         LocalDateTime cutoff = LocalDateTime.now().minus(retention);
         int removed = 0;
         for (FileInfo trashed : fileInfoMapper.findExpiredTrash(cutoff)) {
+            boolean[] dbDeleted = new boolean[1];
             try {
-                int deleted = locks.write(trashed.getFileId(), () -> {
+                locks.writeVoid(trashed.getFileId(), () -> {
                     int n = fileInfoMapper.deleteExpiredTrashById(trashed.getId(), cutoff);
                     if (n == 0) {
-                        return 0;
+                        return;
                     }
+                    dbDeleted[0] = true;
                     releasePhysicalIfUnreferenced(trashed);
-                    return n;
                 });
-                if (deleted > 0) {
-                    removed++;
-                }
             } catch (Exception e) {
                 log.warn("清理过期回收站记录失败：{}", trashed.getFileId(), e);
+            } finally {
+                if (dbDeleted[0]) {
+                    removed++;
+                    publishEvent(FileLifecycleEvent.Type.DELETED, trashed);
+                }
             }
         }
         return removed;
@@ -977,26 +1042,30 @@ public class FileStorageService {
     /** 移入回收站（仅已完成文件；保留物理文件引用以便恢复） */
     public void moveToTrash(String fileId, UserPrincipal user) {
         LocalDiskStorage.requireSafeId(fileId);
-        locks.writeVoid(fileId, () -> {
+        FileInfo trashed = locks.write(fileId, () -> {
             FileInfo info = requireInfo(fileId, user);
             if (info.getStatus() != FileInfo.STATUS_DONE) {
                 throw new BizException(10006, "只有已完成的文件可以移入回收站");
             }
             fileInfoMapper.moveToTrash(info.getId(), LocalDateTime.now());
+            return info;
         });
+        publishEvent(FileLifecycleEvent.Type.TRASHED, trashed);
     }
 
     /** 从回收站恢复到原路径 */
     public FileVO restoreFromTrash(String fileId, UserPrincipal user) {
         LocalDiskStorage.requireSafeId(fileId);
-        return locks.write(fileId, () -> {
+        FileInfo restored = locks.write(fileId, () -> {
             FileInfo info = requireInfo(fileId, user);
             if (info.getStatus() != FileInfo.STATUS_TRASH) {
                 throw new BizException(10006, "该文件不在回收站中");
             }
             fileInfoMapper.restoreFromTrash(info.getId(), LocalDateTime.now());
-            return FileVO.from(requireInfo(fileId, user));
+            return requireInfo(fileId, user);
         });
+        publishEvent(FileLifecycleEvent.Type.RESTORED, restored);
+        return FileVO.from(restored);
     }
 
     public PageResponse<FileVO> listTrash(int page, int size, UserPrincipal user) {
@@ -1041,22 +1110,30 @@ public class FileStorageService {
     /** 彻底删除一条仍在回收站里的记录；已被恢复或已被删除时返回 false，不做任何改动 */
     private boolean purgeTrashed(String fileId, UserPrincipal user) {
         LocalDiskStorage.requireSafeId(fileId);
-        return locks.write(fileId, () -> {
-            FileInfo info = findInfo(fileId);
-            if (info == null || !canAccess(info, user) || info.getStatus() != FileInfo.STATUS_TRASH) {
-                return false;
+        FileInfo[] deletedInfo = new FileInfo[1];
+        try {
+            return locks.write(fileId, () -> {
+                FileInfo info = findInfo(fileId);
+                if (info == null || !canAccess(info, user) || info.getStatus() != FileInfo.STATUS_TRASH) {
+                    return false;
+                }
+                if (fileInfoMapper.deleteTrashById(info.getId()) == 0) {
+                    return false;
+                }
+                deletedInfo[0] = info;
+                releasePhysicalIfUnreferenced(info);
+                return true;
+            });
+        } finally {
+            if (deletedInfo[0] != null) {
+                publishEvent(FileLifecycleEvent.Type.DELETED, deletedInfo[0]);
             }
-            if (fileInfoMapper.deleteTrashById(info.getId()) == 0) {
-                return false;
-            }
-            releasePhysicalIfUnreferenced(info);
-            return true;
-        });
+        }
     }
 
     /** 分享转存：利用内容寻址在接收者空间生成新逻辑记录，零数据拷贝 */
     public FileVO createSharedCopy(FileInfo source, UserPrincipal receiver) {
-        return locks.write(contentKey(source.getFileHash(), source.getFileSize()), () ->
+        FileInfo created = locks.write(contentKey(source.getFileHash(), source.getFileSize()), () ->
                 locks.read(GC_LOCK, () -> {
                     if (!isStorageIntact(source)) {
                         throw new BizException(42005, "文件已失效，无法转存");
@@ -1077,8 +1154,10 @@ public class FileStorageService {
                     row.setCreateTime(now);
                     row.setUpdateTime(now);
                     allocateAndRun(receiver, source.getFileSize(), () -> fileInfoMapper.insert(row));
-                    return FileVO.from(row);
+                    return row;
                 }));
+        publishEvent(FileLifecycleEvent.Type.READY, created);
+        return FileVO.from(created);
     }
 
     /**
@@ -1203,13 +1282,220 @@ public class FileStorageService {
                     releasePhysicalIfUnreferenced(old);
                 } catch (RuntimeException e) {
                     log.warn("清理被覆盖旧文件物理引用失败 oldId={}", old.getFileId(), e);
+                } finally {
+                    publishEvent(FileLifecycleEvent.Type.DELETED, old);
                 }
             }
+            publishEvent(FileLifecycleEvent.Type.READY, inserted);
             return FileVO.from(inserted);
         } catch (IOException e) {
             deleteQuietly(merged);
             throw new BizException(20005, "写入文件流失败：" + e.getMessage());
+        } finally {
+            deleteQuietly(merged);
         }
+    }
+
+    /**
+     * 授权成员或所有者原地更新文件内容：保留原 {@code fileId}、{@code ownerId} 与相对路径，
+     * 净增存储配额计入原文件所有者，并释放不再被引用的旧物理对象。
+     */
+    public FileVO overwriteContentInPlace(String fileId, InputStream content, UserPrincipal editor) {
+        return overwriteContentInPlace(fileId, content, editor, null, null);
+    }
+
+    /**
+     * 原地覆盖文件内容（支持写锁内权限复核防 TOCTOU 及基于 {@code expectedFileHash} 的乐观锁）。
+     */
+    public FileVO overwriteContentInPlace(String fileId,
+                                          InputStream content,
+                                          UserPrincipal editor,
+                                          String expectedFileHash,
+                                          Runnable beforeCommitCheck) {
+        return overwriteContentInPlace(fileId, content, editor, expectedFileHash, beforeCommitCheck, -1L, false);
+    }
+
+    /**
+     * 原地覆盖文件内容（支持写锁内权限复核、乐观锁校验，以及针对知识库流式覆盖的自定义字节上限与空文件拦截）。
+     */
+    public FileVO overwriteContentInPlace(String fileId,
+                                          InputStream content,
+                                          UserPrincipal editor,
+                                          String expectedFileHash,
+                                          Runnable beforeCommitCheck,
+                                          long maxBytesOverride,
+                                          boolean rejectEmpty) {
+        LocalDiskStorage.requireSafeId(fileId);
+        String normalizedExpectedHash = normalizeExpectedHash(expectedFileHash);
+        String tempId = UUID.randomUUID().toString();
+        Path merged = null;
+        try {
+            FileInfo preCheck = findInfo(fileId);
+            if (preCheck == null || preCheck.getStatus() != FileInfo.STATUS_DONE) {
+                throw new BizException(10005, "文件不存在或状态不允许编辑：" + fileId);
+            }
+            long maxStream = props.getMaxStreamUploadBytes() > 0
+                    ? props.getMaxStreamUploadBytes()
+                    : Long.MAX_VALUE;
+            long effectiveMaxStream = maxBytesOverride > 0
+                    ? Math.min(maxStream, maxBytesOverride)
+                    : maxStream;
+            long remaining = quotaService != null
+                    ? quotaService.remainingBytesForOwnerId(preCheck.getOwnerId())
+                    : -1L;
+            long existingBytes = preCheck.getFileSize() == null ? 0L : Math.max(0L, preCheck.getFileSize());
+            long quotaCap = Long.MAX_VALUE;
+            if (remaining >= 0) {
+                quotaCap = remaining > Long.MAX_VALUE - existingBytes
+                        ? Long.MAX_VALUE
+                        : remaining + existingBytes;
+            }
+            long maxAllowed = Math.min(effectiveMaxStream, quotaCap);
+            boolean quotaTightest = remaining >= 0 && quotaCap <= effectiveMaxStream;
+            boolean customMaxTightest = !quotaTightest && maxBytesOverride > 0 && maxBytesOverride <= maxStream;
+
+            merged = chunkStorage.createMergeTmpFile(tempId);
+            MessageDigest digest = HashUtil.sha256();
+            long size = 0;
+            try (DigestInputStream digestIn = new DigestInputStream(content, digest);
+                 OutputStream out = new BufferedOutputStream(Files.newOutputStream(merged), 1 << 16)) {
+                byte[] buf = new byte[1 << 16];
+                int read;
+                while ((read = digestIn.read(buf)) != -1) {
+                    size += read;
+                    if (size > maxAllowed) {
+                        if (quotaTightest) {
+                            throw new BizException(41001, "存储空间不足：覆盖文件超过所有者可用配额上限");
+                        }
+                        if (customMaxTightest) {
+                            throw new BizException(43014, "覆盖文件大小超过知识库索引上限，拒绝覆盖上传");
+                        }
+                        throw new BizException(10001, "单次上传超过大小上限");
+                    }
+                    out.write(buf, 0, read);
+                }
+            }
+            if (rejectEmpty && size == 0) {
+                throw new BizException(43013, "空文件不参与知识库索引，拒绝覆盖上传");
+            }
+            String newHash = HexFormat.of().formatHex(digest.digest());
+            long newSize = size;
+            int chunkSize = (int) Math.max(1, props.getChunkSize());
+            int chunkTotal = calcChunkTotal(newSize, chunkSize);
+            Path mergedFile = merged;
+
+            FileInfo updated = locks.write(fileId, () -> {
+                if (beforeCommitCheck != null) {
+                    beforeCommitCheck.run();
+                }
+                FileInfo[] oldSnapshot = new FileInfo[1];
+                String[] newPathHolder = new String[1];
+
+                FileInfo saved = locks.write(contentKey(newHash, newSize), () ->
+                        locks.read(GC_LOCK, () -> {
+                            FileInfo fresh = findInfo(fileId);
+                            if (fresh == null || fresh.getStatus() != FileInfo.STATUS_DONE) {
+                                deleteQuietly(mergedFile);
+                                throw new BizException(10005, "文件不存在或状态不允许编辑：" + fileId);
+                            }
+                            if (normalizedExpectedHash != null
+                                    && !normalizedExpectedHash.equalsIgnoreCase(fresh.getFileHash())) {
+                                deleteQuietly(mergedFile);
+                                throw new BizException(43013, "文件已被他人修改，请刷新后重新编辑");
+                            }
+                            FileInfo oldRef = new FileInfo();
+                            oldRef.setStoragePath(fresh.getStoragePath());
+                            oldRef.setFileHash(fresh.getFileHash());
+                            oldRef.setFileSize(fresh.getFileSize());
+                            oldSnapshot[0] = oldRef;
+
+                            FileInfo existing = findUsableDone(newHash, newSize);
+                            String path;
+                            boolean newlyStored = false;
+                            if (existing != null) {
+                                deleteQuietly(mergedFile);
+                                path = existing.getStoragePath();
+                            } else {
+                                newlyStored = true;
+                                path = chunkStorage.buildRelativePath(UUID.randomUUID().toString());
+                                try {
+                                    objectStorage.put(path, mergedFile);
+                                } catch (IOException e) {
+                                    deleteQuietly(mergedFile);
+                                    throw new BizException(20005, "写入存储失败：" + e.getMessage());
+                                }
+                            }
+                            newPathHolder[0] = path;
+
+                            try {
+                                if (quotaService != null) {
+                                    return quotaService.updateInPlaceForOwner(
+                                            fresh.getOwnerId(), fresh.getId(), newSize, newHash,
+                                            chunkSize, chunkTotal, path, normalizedExpectedHash);
+                                }
+                                LocalDateTime now = LocalDateTime.now();
+                                int rows = fileInfoMapper.updateInPlaceContent(
+                                        fresh.getId(), newSize, newHash, chunkSize, chunkTotal,
+                                        path, now, normalizedExpectedHash);
+                                if (rows != 1) {
+                                    if (normalizedExpectedHash != null) {
+                                        FileInfo latest = fileInfoMapper.selectById(fresh.getId());
+                                        if (latest != null && latest.getStatus() == FileInfo.STATUS_DONE
+                                                && !normalizedExpectedHash.equalsIgnoreCase(latest.getFileHash())) {
+                                            throw new BizException(43013, "文件已被他人修改，请刷新后重新编辑");
+                                        }
+                                    }
+                                    throw new BizException(10005, "目标文件已被替换或删除");
+                                }
+                                fresh.setFileSize(newSize);
+                                fresh.setFileHash(newHash);
+                                fresh.setChunkSize(chunkSize);
+                                fresh.setChunkTotal(chunkTotal);
+                                fresh.setStoragePath(path);
+                                fresh.setUpdateTime(now);
+                                return fresh;
+                            } catch (RuntimeException e) {
+                                if (newlyStored) {
+                                    objectStorage.delete(path);
+                                }
+                                throw e;
+                            }
+                        }));
+
+                FileInfo oldRef = oldSnapshot[0];
+                if (oldRef != null && oldRef.getStoragePath() != null
+                        && !oldRef.getStoragePath().equals(newPathHolder[0])) {
+                    releasePhysicalIfUnreferenced(oldRef);
+                }
+                return saved;
+            });
+
+            log.info("文件 {} 已被用户 {} 原地覆盖更新：{} 字节，hash={}",
+                    fileId, editor != null ? editor.username() : "system", newSize, newHash);
+            publishEvent(FileLifecycleEvent.Type.UPDATED, updated);
+            return FileVO.from(updated);
+        } catch (IOException e) {
+            throw new BizException(20005, "写入文件流失败：" + e.getMessage());
+        } finally {
+            deleteQuietly(merged);
+        }
+    }
+
+    private static String normalizeExpectedHash(String expectedFileHash) {
+        if (expectedFileHash == null) {
+            return null;
+        }
+        String trimmed = expectedFileHash.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.startsWith("W/") || trimmed.startsWith("w/")) {
+            trimmed = trimmed.substring(2).trim();
+        }
+        if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+            trimmed = trimmed.substring(1, trimmed.length() - 1).trim();
+        }
+        return trimmed.isEmpty() ? null : trimmed.toLowerCase(Locale.ROOT);
     }
 
     private List<FileInfo> findByExactPath(Long ownerId, String fileName, String relativePath) {
@@ -1258,18 +1544,28 @@ public class FileStorageService {
      */
     public void delete(String fileId, UserPrincipal user) {
         LocalDiskStorage.requireSafeId(fileId);
-        locks.writeVoid(fileId, () -> {
-            FileInfo info = requireInfo(fileId, user);
-            fileInfoMapper.deleteById(info.getId());
+        FileInfo[] deletedRef = new FileInfo[1];
+        try {
+            locks.writeVoid(fileId, () -> {
+                FileInfo info = requireInfo(fileId, user);
+                fileInfoMapper.deleteById(info.getId());
+                deletedRef[0] = info;
 
-            if (info.getStatus() == FileInfo.STATUS_DONE || info.getStatus() == FileInfo.STATUS_TRASH) {
-                releasePhysicalIfUnreferenced(info);
-            } else {
-                // 先清元数据再删目录；若数据库失败，保留目录供孤儿清理任务重试。
-                fileChunkMapper.deleteByFileId(fileId);
-                chunkStorage.deleteChunks(fileId);
+                if (info.getStatus() == FileInfo.STATUS_DONE || info.getStatus() == FileInfo.STATUS_TRASH) {
+                    releasePhysicalIfUnreferenced(info);
+                } else {
+                    // 先清元数据再删目录；若数据库失败，保留目录供孤儿清理任务重试。
+                    fileChunkMapper.deleteByFileId(fileId);
+                    chunkStorage.deleteChunks(fileId);
+                }
+            });
+        } finally {
+            FileInfo deleted = deletedRef[0];
+            if (deleted != null && (deleted.getStatus() == FileInfo.STATUS_DONE
+                    || deleted.getStatus() == FileInfo.STATUS_TRASH)) {
+                publishEvent(FileLifecycleEvent.Type.DELETED, deleted);
             }
-        });
+        }
     }
 
     /**
@@ -1302,6 +1598,24 @@ public class FileStorageService {
             Files.deleteIfExists(p);
         } catch (IOException ignored) {
             // 临时文件清理失败不影响主流程
+        }
+    }
+
+    private void publishEvent(FileLifecycleEvent.Type type, FileInfo info) {
+        if (eventPublisher == null || info == null) {
+            return;
+        }
+        try {
+            eventPublisher.publishEvent(new FileLifecycleEvent(
+                    type,
+                    info.getFileId(),
+                    info.getOwnerId(),
+                    info.getFileName(),
+                    info.getRelativePath() == null ? "" : info.getRelativePath(),
+                    info.getFileHash(),
+                    info.getFileSize() == null ? 0L : info.getFileSize()));
+        } catch (RuntimeException e) {
+            log.warn("发布文件生命周期事件失败 type={} fileId={}", type, info.getFileId(), e);
         }
     }
 

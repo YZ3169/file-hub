@@ -8,6 +8,7 @@ import FileDetailsDialog from './FileDetailsDialog.vue'
 import FilePreviewDialog from './FilePreviewDialog.vue'
 import TrashPanel from './TrashPanel.vue'
 import MoveDialog from './MoveDialog.vue'
+import AddToKbDialog from './AddToKbDialog.vue'
 import { batchMove, batchTrash, createFolder, moveFile, trashFolder } from '../lib/api'
 import {
   deleteServerFile,
@@ -36,6 +37,7 @@ const detailsFile = ref(null)
 const previewFile = ref(null)
 const showTrash = ref(false)
 const moveTarget = ref(null)
+const kbBindTarget = ref(null)
 const creatingFolder = ref(false)
 const newFolderName = ref('')
 const folderBusy = ref(false)
@@ -490,6 +492,18 @@ function preparingDownload(fileId) {
           <BaseIcon name="move" :size="14" />
           批量移动
         </button>
+        <button
+          v-if="state.config?.ragEnabled"
+          class="btn btn-ghost btn-sm"
+          type="button"
+          data-testid="batch-add-kb-button"
+          @click="
+            kbBindTarget = { fileIds: [...selectedIds], label: `已选 ${selectedIds.length} 个文件` }
+          "
+        >
+          <BaseIcon name="spark" :size="14" />
+          加入知识库
+        </button>
         <button class="btn btn-danger btn-sm" type="button" @click="trashSelected">
           <BaseIcon name="trash" :size="14" />
           移入回收站
@@ -622,6 +636,17 @@ function preparingDownload(fileId) {
                     @click="openMoveFile(file)"
                   >
                     <BaseIcon name="move" :size="15" />
+                  </button>
+                  <button
+                    v-if="file.status === 1 && state.config?.ragEnabled"
+                    class="icon-link"
+                    type="button"
+                    title="加入知识库"
+                    :aria-label="`将 ${file.relativePath || file.fileName} 加入知识库`"
+                    data-testid="add-kb-file-button"
+                    @click="kbBindTarget = { fileIds: [file.fileId], label: file.fileName }"
+                  >
+                    <BaseIcon name="spark" :size="15" />
                   </button>
                   <button
                     v-if="file.status === 1"
@@ -880,6 +905,15 @@ function preparingDownload(fileId) {
                     <BaseIcon name="move" :size="15" />
                   </button>
                   <button
+                    v-if="file.status === 1 && state.config?.ragEnabled"
+                    class="icon-link"
+                    type="button"
+                    title="加入知识库"
+                    @click="kbBindTarget = { fileIds: [file.fileId], label: file.fileName }"
+                  >
+                    <BaseIcon name="spark" :size="15" />
+                  </button>
+                  <button
                     v-if="file.status === 1"
                     class="icon-link"
                     type="button"
@@ -926,6 +960,13 @@ function preparingDownload(fileId) {
   />
   <TrashPanel v-if="showTrash" @close="showTrash = false" />
   <MoveDialog v-if="moveTarget" v-bind="moveTarget" @close="moveTarget = null" />
+  <AddToKbDialog
+    v-if="kbBindTarget"
+    :file-ids="kbBindTarget.fileIds || []"
+    :folder-path="kbBindTarget.folderPath || ''"
+    :label="kbBindTarget.label || ''"
+    @close="kbBindTarget = null"
+  />
 </template>
 
 <style scoped>

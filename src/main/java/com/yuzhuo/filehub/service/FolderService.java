@@ -15,11 +15,14 @@ import com.yuzhuo.filehub.entity.FileFolder;
 import com.yuzhuo.filehub.entity.FileInfo;
 import com.yuzhuo.filehub.mapper.FileFolderMapper;
 import com.yuzhuo.filehub.mapper.FileInfoMapper;
+import com.yuzhuo.filehub.rag.FileLifecycleEvent;
 import com.yuzhuo.filehub.storage.LocalDiskStorage;
 import com.yuzhuo.filehub.util.FileMediaTypeResolver;
 import com.yuzhuo.filehub.util.PathUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
@@ -52,6 +55,12 @@ public class FolderService {
     private final FileStorageService fileStorageService;
     private final ZipTicketService zipTicketService;
     private final LockRegistry locks;
+    private ApplicationEventPublisher eventPublisher;
+
+    @Autowired(required = false)
+    public void setEventPublisher(ApplicationEventPublisher eventPublisher) {
+        this.eventPublisher = eventPublisher;
+    }
 
     public FolderTreeResponse tree(String rawDir, String keyword, String sort,
                                    UserPrincipal user, String scope) {
@@ -147,7 +156,7 @@ public class FolderService {
     public FileVO moveFile(String fileId, String targetDir, String newName, UserPrincipal user) {
         LocalDiskStorage.requireSafeId(fileId);
         String cleanDir = PathUtil.normalizeDir(targetDir);
-        return locks.write(fileId, () -> {
+        FileInfo moved = locks.write(fileId, () -> {
             FileInfo info = fileStorageService.requireInfo(fileId, user);
             if (info.getStatus() != FileInfo.STATUS_DONE) {
                 throw new BizException(10006, "只能移动或重命名已完成的文件");
@@ -165,8 +174,10 @@ public class FolderService {
                 Long owner = info.getOwnerId() != null ? info.getOwnerId() : user.id();
                 ensureFoldersExist(cleanDir, owner);
             }
-            return FileVO.from(info);
+            return info;
         });
+        publishMoved(moved);
+        return FileVO.from(moved);
     }
 
     public BatchOpResponse batchMove(List<String> fileIds, String targetDir, UserPrincipal user) {
@@ -235,20 +246,44 @@ public class FolderService {
         for (FileInfo info : owned) {
             String rel = info.getRelativePath();
             if (rel != null && rel.startsWith(srcPrefix)) {
-                String newRel = dst + "/" + rel.substring(srcPrefix.length());
-                locks.writeVoid(info.getFileId(), () -> {
+                FileInfo movedDone = locks.write(info.getFileId(), () -> {
                     FileInfo fresh = fileInfoMapper.selectById(info.getId());
                     if (fresh != null && fresh.getRelativePath() != null
                             && fresh.getRelativePath().startsWith(srcPrefix)) {
                         fresh.setRelativePath(dst + "/" + fresh.getRelativePath().substring(srcPrefix.length()));
                         fresh.setUpdateTime(now);
                         fileInfoMapper.updateById(fresh);
+                        if (fresh.getStatus() == FileInfo.STATUS_DONE) {
+                            return fresh;
+                        }
                     }
+                    return null;
                 });
+                if (movedDone != null) {
+                    publishMoved(movedDone);
+                }
                 changed++;
             }
         }
         return changed;
+    }
+
+    private void publishMoved(FileInfo info) {
+        if (eventPublisher == null || info == null) {
+            return;
+        }
+        try {
+            eventPublisher.publishEvent(new FileLifecycleEvent(
+                    FileLifecycleEvent.Type.MOVED,
+                    info.getFileId(),
+                    info.getOwnerId(),
+                    info.getFileName(),
+                    info.getRelativePath() == null ? "" : info.getRelativePath(),
+                    info.getFileHash(),
+                    info.getFileSize() == null ? 0L : info.getFileSize()));
+        } catch (RuntimeException e) {
+            log.warn("发布文件移动事件失败 fileId={}", info.getFileId(), e);
+        }
     }
 
     public int trashFolder(String rawFolderPath, UserPrincipal user) {

@@ -346,18 +346,98 @@ export const createDownloadTicket = (fileId) =>
   request(`/api/file/${encodeURIComponent(fileId)}/download-ticket`)
 
 /** 抓取文本预览切片（最多 2MB，避免大日志文件把浏览器内存撑爆） */
-export async function fetchTextPreview(url, maxBytes = 2 * 1024 * 1024) {
-  const res = await fetch(url, {
-    headers: { Range: `bytes=0-${maxBytes - 1}` },
-  })
-  if (!res.ok && res.status !== 206) {
-    throw new Error(`加载预览内容失败（HTTP ${res.status}）`)
+export async function fetchTextPreview(url, maxBytes = 2 * 1024 * 1024, options = {}) {
+  const { auth: withAuth = false, signal = undefined, fileSize = null } = options
+  const headers = {}
+  if (fileSize !== 0 && maxBytes > 0) {
+    headers.Range = `bytes=0-${maxBytes - 1}`
   }
-  const text = await res.text()
+  const requestToken = withAuth ? getToken() : null
+  if (requestToken) {
+    headers.Authorization = `Bearer ${requestToken}`
+  }
+  const fetchOptions = { headers }
+  if (signal) fetchOptions.signal = signal
+  const res = await fetch(url, fetchOptions)
+  const rawEtag = (res.headers?.get('ETag') || '').trim()
+  const etag = rawEtag
+    .replace(/^W\//i, '')
+    .replace(/^"(.*)"$/, '$1')
+    .trim()
+  if (res.status === 416) {
+    const contentRange = (res.headers?.get('Content-Range') || '').trim()
+    if (/^bytes\s+\*\/0$/i.test(contentRange)) {
+      return { text: '', truncated: false, totalSize: 0, ...(etag ? { etag } : {}) }
+    }
+  }
+  if (!res.ok && res.status !== 206) {
+    if (res.status === 401 && withAuth && requestToken && getToken() === requestToken) {
+      clearSession()
+    }
+    let detail = ''
+    try {
+      const raw = await res.text()
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object') {
+        detail = parsed.msg || parsed.message || ''
+      }
+    } catch {
+      detail = ''
+    }
+    throw new Error(detail || `加载预览内容失败（HTTP ${res.status}）`)
+  }
   const contentRange = res.headers?.get('Content-Range') || ''
   const totalMatch = /\/(\d+)$/.exec(contentRange)
+  const partialRange = /^bytes 0-(\d+)\/(\d+)$/i.exec(contentRange)
+  let truncated = res.status === 206 && totalMatch !== null && Number(totalMatch[1]) > maxBytes
+  if (options.forEditing && res.status === 206) {
+    // 只允许把能确认覆盖完整文件的 Range 响应用于保存。
+    truncated ||= !partialRange || Number(partialRange[1]) + 1 !== Number(partialRange[2])
+  }
+  let text
+  if (options.forEditing && !truncated) {
+    const bytes = await res.arrayBuffer()
+    truncated =
+      bytes.byteLength > maxBytes ||
+      (partialRange !== null && bytes.byteLength !== Number(partialRange[2]))
+    try {
+      // 保留 UTF-8 BOM，使编辑保存后仍能按原编码识别文件。
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    } catch {
+      throw new Error('在线编辑仅支持 UTF-8 文本，请使用原编码编辑后覆盖上传')
+    }
+    if (text.includes('\0')) {
+      throw new Error('文件包含空字节，无法按 UTF-8 文本在线编辑')
+    }
+  } else {
+    text = await res.text()
+  }
+  const contentType = (res.headers?.get('Content-Type') || '').toLowerCase()
+  const disposition = res.headers?.get('Content-Disposition') || ''
+  if (res.status === 200 && !disposition && contentType.includes('application/json')) {
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      parsed = null
+    }
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof parsed.code === 'number' &&
+      parsed.code !== 0 &&
+      (typeof parsed.msg === 'string' || typeof parsed.message === 'string')
+    ) {
+      throw new Error(parsed.msg || parsed.message || '加载预览内容失败')
+    }
+  }
   const totalSize = totalMatch ? Number(totalMatch[1]) : text.length
-  return { text, truncated: res.status === 206 && totalSize > maxBytes, totalSize }
+  return {
+    text,
+    truncated: truncated || (res.status === 206 && totalSize > maxBytes),
+    totalSize,
+    ...(etag ? { etag } : {}),
+  }
 }
 
 // ---- 提取码分享（管理端，需登录）----
@@ -489,3 +569,242 @@ export const runDesktopSync = (id) =>
 
 export const deleteDesktopSync = (id) =>
   request(`/api/desktop/sync/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+// ---- RAG 知识库与问答 ----
+
+export const listKbs = () => request('/api/kb')
+
+export const createKb = ({ name, description = '', spaceType = 'TEAM', autoFolders = [] }) =>
+  request('/api/kb', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, description, spaceType, autoFolders }),
+  })
+
+export const updateKb = (kbId, payload) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+
+export const deleteKb = (kbId) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}`, { method: 'DELETE' })
+
+export const listKbMembers = (kbId) => request(`/api/kb/${encodeURIComponent(kbId)}/members`)
+
+export const upsertKbMember = (kbId, username, role) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}/members`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, role }),
+  })
+
+export const removeKbMember = (kbId, userId) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}/members/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  })
+
+export const listKbFiles = (kbId) => request(`/api/kb/${encodeURIComponent(kbId)}/files`)
+
+export const bindKbFiles = (
+  kbId,
+  { fileIds = null, folderPath = null, signal: bodySignal } = {},
+  { signal } = {},
+) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}/files`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...(fileIds ? { fileIds } : {}),
+      ...(folderPath ? { folderPath } : {}),
+    }),
+    signal: signal ?? bodySignal,
+  })
+
+export const unbindKbFile = (kbId, fileId) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}/files/${encodeURIComponent(fileId)}`, {
+    method: 'DELETE',
+  })
+
+export const reindexKb = (kbId, fileId = null) => {
+  const qs = fileId ? `?fileId=${encodeURIComponent(fileId)}` : ''
+  return request(`/api/kb/${encodeURIComponent(kbId)}/reindex${qs}`, { method: 'POST' })
+}
+
+export const createKbPreviewTicket = (kbId, fileId) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}/files/${encodeURIComponent(fileId)}/download-ticket`)
+
+export const requestKbEdit = (kbId, fileId, reason = '', expiresAt = null) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}/files/${encodeURIComponent(fileId)}/edit-requests`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason, ...(expiresAt ? { expiresAt } : {}) }),
+  })
+
+export const grantKbEdit = (kbId, fileId, username, reason = '', expiresAt = null) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}/files/${encodeURIComponent(fileId)}/edit-grants`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, reason, ...(expiresAt ? { expiresAt } : {}) }),
+  })
+
+export const listKbFileGrants = (kbId, fileId) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}/files/${encodeURIComponent(fileId)}/edit-grants`)
+
+export const listPendingEditGrants = () => request('/api/kb/edit-grants/pending')
+
+export const getPendingEditGrantCount = () => request('/api/kb/edit-grants/pending-count')
+
+export const decideEditGrant = (grantId, approve) =>
+  request(`/api/kb/edit-grants/${encodeURIComponent(grantId)}/decide`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ approve }),
+  })
+
+export const revokeEditGrant = (grantId) =>
+  request(`/api/kb/edit-grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' })
+
+export const uploadKbFileContent = (kbId, fileId, file, expectedFileHash = null) => {
+  const qs = expectedFileHash ? `?expectedFileHash=${encodeURIComponent(expectedFileHash)}` : ''
+  return request(
+    `/api/kb/${encodeURIComponent(kbId)}/files/${encodeURIComponent(fileId)}/content${qs}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+      timeout: 300_000,
+    },
+  )
+}
+
+export const saveKbFileText = (kbId, fileId, content, expectedFileHash = null) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}/files/${encodeURIComponent(fileId)}/text`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      content,
+      ...(expectedFileHash ? { expectedFileHash } : {}),
+    }),
+  })
+
+export const getRagHealth = () => request('/api/rag/health', { timeout: 5_000 })
+
+export const searchRag = ({ query, kbIds = [], topK = 6 }) =>
+  request('/api/rag/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, kbIds, topK }),
+  })
+
+export const listRagSessions = () => request('/api/rag/sessions')
+
+export const createRagSession = ({ title = '新对话', kbIds = [], strictMode = true } = {}) =>
+  request('/api/rag/sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, kbIds, strictMode }),
+  })
+
+export const deleteRagSession = (sessionId) =>
+  request(`/api/rag/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' })
+
+export const listRagMessages = (sessionId) =>
+  request(`/api/rag/sessions/${encodeURIComponent(sessionId)}/messages`)
+
+/**
+ * 流式问答（SSE）：携带 Bearer Token 调用 /api/rag/chat/stream 并解析事件帧。
+ */
+export async function streamRagChat(
+  { sessionId = null, query, kbIds = [], strictMode = true, topK = 6 },
+  { signal, onEvent } = {},
+) {
+  const token = getToken()
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+  }
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  const res = await fetch('/api/rag/chat/stream', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ sessionId, query, kbIds, strictMode, topK }),
+    signal,
+  })
+
+  if (!res.ok) {
+    if (res.status === 401 && getToken() === token) {
+      clearSession()
+    }
+    let msg = `问答请求失败（HTTP ${res.status}）`
+    try {
+      const json = await res.json()
+      if (json?.msg) msg = json.msg
+    } catch {
+      // ignore non-json
+    }
+    throw new ApiError(res.status, msg, res.status)
+  }
+
+  const contentType = (res.headers?.get('content-type') || '').toLowerCase()
+  if (contentType.includes('application/json')) {
+    const json = await res.json().catch(() => null)
+    if (json && typeof json.code === 'number' && json.code !== 0) {
+      throw new ApiError(json.code, json.msg || '问答请求失败', res.status)
+    }
+  }
+
+  const reader = res.body?.getReader()
+  if (!reader) return
+
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+
+  const processFrame = (frameText) => {
+    const lines = frameText.split(/\r?\n/)
+    let eventName = 'message'
+    const dataLines = []
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue
+      if (line.startsWith('event:')) {
+        eventName = line.slice('event:'.length).trim()
+      } else if (line.startsWith('data:')) {
+        const raw = line.slice('data:'.length)
+        dataLines.push(raw.startsWith(' ') ? raw.slice(1) : raw)
+      }
+    }
+    if (!dataLines.length) return
+    const rawData = dataLines.join('\n')
+    let parsed = rawData
+    try {
+      parsed = JSON.parse(rawData)
+    } catch {
+      // keep raw string
+    }
+    onEvent?.(eventName, parsed)
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const parts = buffer.split(/\r?\n\r?\n/)
+      buffer = parts.pop() || ''
+      for (const part of parts) {
+        if (part.trim()) processFrame(part)
+      }
+    }
+    buffer += decoder.decode()
+    for (const part of buffer.split(/\r?\n\r?\n/)) {
+      if (part.trim()) processFrame(part)
+    }
+  } catch (err) {
+    reader.cancel?.().catch(() => {})
+    throw err
+  } finally {
+    reader.releaseLock?.()
+  }
+}

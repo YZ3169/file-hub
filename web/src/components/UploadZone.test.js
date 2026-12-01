@@ -7,18 +7,25 @@ vi.mock('./AppIcon.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('../stores/uploader', () => ({
   addFiles: vi.fn(),
   toast: vi.fn(),
-  state: { config: { chunkSize: 1024, backend: '本地存储' } },
+  state: { config: { chunkSize: 1024, backend: '本地存储', ragEnabled: false } },
 }))
 
+vi.mock('../lib/api', () => ({
+  listKbs: vi.fn().mockResolvedValue([]),
+}))
+
+import { listKbs } from '../lib/api'
 import { auth } from '../lib/auth'
 import { relativePathOf } from '../lib/uploadFiles'
-import { addFiles, toast } from '../stores/uploader'
+import { addFiles, state, toast } from '../stores/uploader'
 import UploadZone from './UploadZone.vue'
 
 let wrapper
 beforeEach(() => {
   vi.clearAllMocks()
   auth.token = 'current-user'
+  state.config.ragEnabled = false
+  listKbs.mockResolvedValue([])
   wrapper = mount(UploadZone)
 })
 afterEach(() => wrapper.unmount())
@@ -114,5 +121,33 @@ describe('UploadZone', () => {
     } finally {
       input.remove()
     }
+  })
+
+  it('开启 RAG 时展示个人与团队可写知识库，并在上传时传入目标知识库', async () => {
+    wrapper.unmount()
+    state.config.ragEnabled = true
+    listKbs.mockResolvedValue([
+      { kbId: 'kb-p', name: '个人知识库', spaceType: 'PERSONAL', myRole: 'ADMIN' },
+      { kbId: 'kb-t-edit', name: '研发协作库', spaceType: 'TEAM', myRole: 'EDITOR' },
+      { kbId: 'kb-t-view', name: '公司公告库', spaceType: 'TEAM', myRole: 'VIEWER' },
+    ])
+
+    wrapper = mount(UploadZone)
+    await flushPromises()
+
+    const select = wrapper.get('[data-testid="upload-kb-select"]')
+    const optionValues = select.findAll('option').map((o) => o.element.value)
+    expect(optionValues).toEqual(['', 'kb-p', 'kb-t-edit'])
+
+    await select.setValue('kb-t-edit')
+    const picker = wrapper.get('input:not([webkitdirectory])')
+    const doc = new File(['hello'], 'spec.md')
+    Object.defineProperty(picker.element, 'files', { value: [doc] })
+    await picker.trigger('change')
+
+    expect(addFiles).toHaveBeenCalledWith(expect.anything(), {
+      targetKbId: 'kb-t-edit',
+      targetKbName: '研发协作库',
+    })
   })
 })

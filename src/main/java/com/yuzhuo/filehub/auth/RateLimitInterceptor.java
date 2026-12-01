@@ -38,7 +38,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
             return true;
         }
         String path = request.getRequestURI().substring(request.getContextPath().length());
-        if (!path.startsWith("/api/")) {
+        if (!path.startsWith("/api/") || path.startsWith("/api/internal/rag/")) {
             return true;
         }
 

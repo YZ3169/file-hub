@@ -10,13 +10,13 @@ Windows 10/11 x64 用户：在发行版的 **Assets** 中，日常使用选 `Fil
 工作台支持「选择文件夹」或直接拖入文件夹，递归上传其中的文件，并在队列、文件列表和详情中保留相对路径。
 不同目录的同名文件独立记录，仍可分片、秒传和断点续传；刷新后重新选择原文件夹即可继续。
 空文件可以上传；空目录不创建记录，下载仍按单个文件进行。
-升级已有 MySQL 部署时，先执行 `scripts/migrate-v7-relative-path.sql`（若从更早版本升级）和
-`scripts/migrate-v8-features.sql` 补齐目录、回收站、配额、分享限制与审计表；
+升级已有 MySQL 部署时，先执行 `scripts/migrate-v7-relative-path.sql`（若从更早版本升级）、
+`scripts/migrate-v8-features.sql` 与 `scripts/migrate-v9-rag.sql` 补齐目录、回收站、配额、分享限制、审计与 RAG 知识库表；
 桌面版 H2 会在启动时自动补齐，原有文件记录不受影响。
 
 一个自己实现存储层的文件服务：**分片上传 / 秒传 / 断点续传 / 分片级校验与自动补传**，
 外加一个 Vue 3 + Vite 的可视化传输工作台，以及**按账号隔离的鉴权与限流**。
-支持**在线预览（音视频 Range / 图片 / PDF / 代码文本）、目录层级浏览与批量 Zip 打包、30 天回收站、用户存储配额、S3 / MinIO 对象存储后端、WebDAV 挂载、免密/限次分享与一键转存、审计日志、上传并发/限速/剪贴板粘贴，以及桌面端托盘自启与本地目录同步**。
+支持**在线预览（音视频 Range / 图片 / PDF / 代码文本）、目录层级浏览与批量 Zip 打包、30 天回收站、用户存储配额、S3 / MinIO 对象存储后端、WebDAV 挂载、免密/限次分享与一键转存、审计日志、上传并发/限速/剪贴板粘贴、桌面端托盘自启与本地目录同步，以及方案 A 架构的个人桌面离线与团队私有 RAG 知识库问答**。
 
 和"调一个 OSS SDK 把文件传上去"不同，这个项目把对象存储那一层的语义自己写了一遍——
 内容寻址、分片状态、合并的原子性、并发去重——并通过 `StorageBackend` 接口可插拔切换本地磁盘或 S3/MinIO/OSS，
@@ -241,16 +241,16 @@ WHERE id = #{id} AND status = 0
 用户重新 `init` 续传时也会刷新一次 `update_time`——主动回来续传本身就是心跳，
 避免刚打开页面任务就被回收。超过期限一直没回来的，仍然会被清理，这时续传只能从头传。
 
-### 15. 并发一致性：按文件分段的读写锁
+### 15. 按文件和内容加读写锁
 
 几个操作会同时碰同一个文件的磁盘和数据库：并发分片上传、合并、删除、定时清理。
-这里用 `FileLockRegistry` 做单实例内的分段读写锁：
+单实例通过 `FileLockRegistry` 协调这些操作。
 
 - **分片上传拿读锁**：4 个并发分片互不阻塞；
 - **合并 / 删除 / 清理拿写锁**：必须等正在落盘的分片结束，之后再进来的分片也能看到任务已结束；
 - **秒传插入、删除最后一条引用、合并后去重拿同一把内容锁**：防止 `countByStoragePath` 数到 0
   的同时，秒传刚好插入一条指向同一物理文件的新记录；
-- 锁按 key 哈希到 256 个槽位，不为每个任务建一个锁对象，避免任务多了以后锁无限增长。
+- 每个正在使用的 key 有独立的锁。最后一个持有者或等待者退出后，注册表会移除该锁。
 
 必须强调：`FileLockRegistry` 是**进程内锁**，只在单实例部署下完整成立。多实例时把
 `file-hub.cluster.enabled` 打开，换成 `RedisLockRegistry`（Redisson `RReadWriteLock`），
@@ -423,6 +423,16 @@ KEY idx_share_expires (expires_at)
 - **WebDAV 挂载服务**：内置 `/dav/*` 过滤器，支持 Windows 映射网络驱动器、macOS Finder、RaiDrive、rclone 等标准 WebDAV 客户端（`OPTIONS / PROPFIND / GET+Range / HEAD / PUT / MKCOL / DELETE / MOVE / COPY / LOCK / UNLOCK`），使用账号用户名 + 密码 HTTP Basic 认证或 Bearer Token。
 - **传输体验与操作审计**：支持 `Ctrl+V` 剪贴板粘贴文件或截图上传、队列分片并发数（1–8）与上行限速调节、一键重试所有失败任务、账号自助修改密码（`/api/auth/password`），以及关键上传/分享/删除/鉴权动作审计记录查询（`/api/audit/logs`）。
 
+## RAG 知识库与私有文档问答（v9）
+
+采用 **方案 A（`file-hub` 上游文档与权限底座 + 独立 `rag-service/` Python FastAPI 子服务）**，同时覆盖**个人桌面离线知识库**与**团队私有文档问答**：
+
+- **知识库空间与检索前权限隔离**：每人自动初始化个人知识库，可创建团队知识库并管理 `ADMIN / EDITOR / VIEWER` 成员；文件/目录绑定或配置“自动同步目录”前缀后通过发件箱表（`rag_outbox_event`）异步同步至 `rag-service`。检索与问答均经 `file-hub` 同源代理（`/api/kb/**`、`/api/rag/**`），严格限制只能检索当前用户有权限的知识库。
+- **默认只读预览 + 双向主动授权编辑**：团队成员命中他人文件时默认只能通过知识库专用短期票据只读在线预览（移出团队立即失效；PDF 引用自动携带 `#page=N` 跳页）；成员可发起编辑权限申请由所有者审批，所有者也可主动授权或随时撤销，获批后支持**在线文本/Markdown 编辑**与**上传新版本原地覆盖**（保留原 `file_id`、净增配额计入原所有者并自动触发重索引）。
+- **轻量多格式解析与断网降级**：`rag-service` 支持 Markdown（保留标题路径）、TXT、源码、CSV/JSON/YAML、文字版 PDF（保留页码）、DOCX、XLSX、PPTX（并预留 `EXTERNAL_PARSER_URL` 对接 MinerU/Docling），按 `file_hash` 去重缓存；解析后优先落 SQLite FTS5 全文索引，外部 Embedding 暂不可用时自动降级为 `FTS_ONLY` 关键词检索，恢复后后台自动补建向量。
+- **个人桌面离线启动**：桌面版 `file-hub` 默认开启 `file-hub.rag.enabled=true`，并在数据目录自动生成 `rag-internal.secret`。填入外部 OpenAI 兼容模型配置后，运行 `scripts/start-rag-desktop.ps1`（或 `.sh`）即可自动对齐密钥并以本地 SQLite 向量模式启动 `rag-service`；未启动 `rag-service` 时工作台优雅提示降级，不影响文件管理。
+- **团队 Docker 一键启动**：设置 `FILE_HUB_RAG_ENABLED=true`、`FILE_HUB_RAG_INTERNAL_SECRET` 及 `RAG_EMBEDDING_*` / `RAG_CHAT_*` 后，执行 `docker compose --profile rag up --build`（集群模式同步支持 `docker-compose.cluster.yml`）即可拉起 `qdrant` + `rag-service`。
+
 ## 管理员完整性扫描与修复（v5）
 
 数据库是索引、磁盘才是事实，所以磁盘被外部误删/改坏的记录迟早会和库对不上。管理员入口：
@@ -444,7 +454,7 @@ KEY idx_share_expires (expires_at)
 
 ## 多实例部署（v5：共享目录 + Redis 分布式锁）
 
-默认 `file-hub.cluster.enabled=false`：分片锁是 JVM 内的分段读写锁，限流是 Caffeine，
+默认 `file-hub.cluster.enabled=false`，分片上传使用 JVM 内按文件隔离的读写锁，限流使用 Caffeine，
 **不需要 Redis**，行为和之前的单机版完全一致。
 
 打开 `file-hub.cluster.enabled=true` 后，锁和限流同时切到 Redis：

@@ -21,6 +21,12 @@ public interface DownloadTicketMapper extends BaseMapper<DownloadTicket> {
     @Delete("DELETE FROM download_ticket WHERE share_id = #{shareId}")
     int deleteByShareId(@Param("shareId") Long shareId);
 
+    @Delete("DELETE FROM download_ticket WHERE kb_id = #{kbId}")
+    int deleteByKbId(@Param("kbId") String kbId);
+
+    @Delete("DELETE FROM download_ticket WHERE kb_id = #{kbId} AND user_id = #{userId}")
+    int deleteByKbAndUser(@Param("kbId") String kbId, @Param("userId") Long userId);
+
     @Delete("DELETE FROM download_ticket WHERE expires_at <= #{now}")
     int deleteExpired(@Param("now") LocalDateTime now);
 }

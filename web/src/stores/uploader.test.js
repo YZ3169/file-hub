@@ -1,3 +1,4 @@
+import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -5,15 +6,23 @@ vi.mock('../lib/api', async (importOriginal) => ({
   listFiles: vi.fn(),
   getStats: vi.fn(),
   createDownloadTicket: vi.fn(),
+  initUpload: vi.fn(),
+  uploadChunk: vi.fn(),
+  completeUpload: vi.fn(),
+  bindKbFiles: vi.fn(),
 }))
 
 import * as api from '../lib/api'
+import { setSession } from '../lib/auth'
+import { setStorageUser } from '../lib/storage'
 import {
+  addFiles,
   clearDownloadHistory,
   downloadFile,
   refreshFiles,
   refreshStats,
   resetWorkspace,
+  resumeTask,
   state,
   updateFileQuery,
 } from './uploader'
@@ -198,5 +207,253 @@ describe('下载请求', () => {
     state.downloads = [{ status: 'submitted' }, { status: 'preparing' }, { status: 'error' }]
     clearDownloadHistory()
     expect(state.downloads).toEqual([{ status: 'preparing' }])
+  })
+})
+
+describe('上传后自动入库绑定', () => {
+  it('指定 targetKbId 秒传完成后自动调用 bindKbFiles 并触发 onBound 回调', async () => {
+    vi.useRealTimers()
+    vi.stubGlobal('Worker', undefined)
+    vi.stubGlobal('crypto', undefined)
+    setSession({ token: 'tok-kb', user: { id: 1, username: 'alice', role: 'USER' } })
+    resetWorkspace()
+    setStorageUser(1)
+
+    api.listFiles.mockResolvedValue({ items: [], page: 1, size: 10, total: 0 })
+    api.getStats.mockResolvedValue({})
+    api.initUpload.mockResolvedValue({
+      fileId: 'f-instant-1',
+      chunkTotal: 0,
+      chunkSize: 5,
+      uploadedIndexes: [],
+      instant: true,
+    })
+    api.bindKbFiles.mockResolvedValue({ bound: 1, skipped: 0 })
+    const onBound = vi.fn()
+
+    addFiles([new File(['# policy'], 'policy.md', { lastModified: 1 })], {
+      targetKbId: 'kb-team-1',
+      targetKbName: '研发规范库',
+      onBound,
+    })
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 20))
+    await flushPromises()
+
+    expect(api.bindKbFiles).toHaveBeenCalledWith(
+      'kb-team-1',
+      { fileIds: ['f-instant-1'] },
+      { signal: expect.any(AbortSignal) },
+    )
+    expect(onBound).toHaveBeenCalledWith('kb-team-1', 'f-instant-1', { bound: 1, skipped: 0 })
+    expect(state.tasks[0].state).toBe('instant')
+    expect(state.toasts.some((t) => t.text.includes('研发规范库') && t.type === 'success')).toBe(
+      true,
+    )
+    vi.unstubAllGlobals()
+  })
+
+  it('bindKbFiles 失败时把任务标记为上传失败并弹出错误提示，不弹出成功提示且不残留断点记录', async () => {
+    vi.useRealTimers()
+    vi.stubGlobal('Worker', undefined)
+    vi.stubGlobal('crypto', undefined)
+    setSession({ token: 'tok-kb-err', user: { id: 1, username: 'alice', role: 'USER' } })
+    resetWorkspace()
+    setStorageUser(1)
+
+    api.listFiles.mockResolvedValue({ items: [], page: 1, size: 10, total: 0 })
+    api.getStats.mockResolvedValue({})
+    api.initUpload.mockResolvedValue({
+      fileId: 'f-instant-2',
+      chunkTotal: 0,
+      chunkSize: 5,
+      uploadedIndexes: [],
+      instant: true,
+    })
+    api.bindKbFiles.mockRejectedValue(new Error('无写入权限'))
+
+    addFiles([new File(['# note'], 'note.md', { lastModified: 2 })], {
+      targetKbId: 'kb-team-2',
+      targetKbName: '只读团队库',
+    })
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 20))
+    await flushPromises()
+
+    expect(state.tasks[0].state).toBe('error')
+    expect(state.tasks[0].message).toContain('文件已上传，但加入知识库')
+    expect(state.pendingResumable).toEqual([])
+    expect(state.toasts.some((t) => t.type === 'error' && t.text.includes('上传失败'))).toBe(true)
+    expect(state.toasts.some((t) => t.type === 'success')).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
+  it('不支持的格式、空文件或超限文件直接拒传并标为失败，不调用上传与绑定接口且不写断点记录', async () => {
+    vi.useRealTimers()
+    vi.stubGlobal('Worker', undefined)
+    vi.stubGlobal('crypto', undefined)
+    setSession({ token: 'tok-kb-invalid', user: { id: 1, username: 'alice', role: 'USER' } })
+    resetWorkspace()
+    setStorageUser(1)
+    state.config.ragMaxIndexFileBytes = 1024
+
+    addFiles(
+      [
+        new File(['bin'], 'video.mp4', { lastModified: 1 }),
+        new File([], 'empty.md', { lastModified: 2 }),
+        { name: 'big.pdf', size: 2048, lastModified: 3 },
+      ],
+      {
+        targetKbId: 'kb-team-1',
+        targetKbName: '研发规范库',
+      },
+    )
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 20))
+    await flushPromises()
+
+    expect(api.initUpload).not.toHaveBeenCalled()
+    expect(api.bindKbFiles).not.toHaveBeenCalled()
+    expect(state.tasks.map((t) => t.state)).toEqual(['error', 'error', 'error'])
+    expect(state.tasks[0].message).toContain('暂不支持解析该文件格式')
+    expect(state.tasks[1].message).toContain('空文件不参与知识库索引')
+    expect(state.tasks[2].message).toContain('超过知识库索引上限')
+    expect(state.pendingResumable).toEqual([])
+    vi.unstubAllGlobals()
+  })
+
+  it('后端返回 skipped 且 bound 为 0 时标记为上传失败', async () => {
+    vi.useRealTimers()
+    vi.stubGlobal('Worker', undefined)
+    vi.stubGlobal('crypto', undefined)
+    setSession({ token: 'tok-kb-skip', user: { id: 1, username: 'alice', role: 'USER' } })
+    resetWorkspace()
+    setStorageUser(1)
+
+    api.listFiles.mockResolvedValue({ items: [], page: 1, size: 10, total: 0 })
+    api.getStats.mockResolvedValue({})
+    api.initUpload.mockResolvedValue({
+      fileId: 'f-instant-3',
+      chunkTotal: 0,
+      chunkSize: 5,
+      uploadedIndexes: [],
+      instant: true,
+    })
+    api.bindKbFiles.mockResolvedValue({ bound: 0, skipped: 1 })
+
+    addFiles([new File(['# doc'], 'doc.md', { lastModified: 4 })], {
+      targetKbId: 'kb-team-1',
+      targetKbName: '研发规范库',
+    })
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 20))
+    await flushPromises()
+
+    expect(state.tasks[0].state).toBe('error')
+    expect(state.tasks[0].message).toContain('不支持知识库索引')
+    expect(state.toasts.some((t) => t.type === 'error' && t.text.includes('上传失败'))).toBe(true)
+    expect(state.toasts.some((t) => t.type === 'success')).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
+  it('秒传或分片上传成功后绑定知识库失败，重试时保留首次 fileId 只补做绑定而不重新 initUpload', async () => {
+    vi.useRealTimers()
+    vi.stubGlobal('Worker', undefined)
+    vi.stubGlobal('crypto', undefined)
+    setSession({ token: 'tok-kb-retry', user: { id: 1, username: 'alice', role: 'USER' } })
+    resetWorkspace()
+    setStorageUser(1)
+
+    api.listFiles.mockResolvedValue({ items: [], page: 1, size: 10, total: 0 })
+    api.getStats.mockResolvedValue({})
+
+    // 1) 秒传命中但首次绑定失败 -> resumeTask 仅补做绑定
+    api.initUpload.mockResolvedValueOnce({
+      fileId: 'f-instant-keep',
+      chunkTotal: 0,
+      chunkSize: 5,
+      uploadedIndexes: [],
+      instant: true,
+    })
+    api.bindKbFiles
+      .mockRejectedValueOnce(new Error('服务繁忙'))
+      .mockResolvedValueOnce({ bound: 1, skipped: 0 })
+
+    addFiles([new File(['# retry-instant'], 'retry-instant.md', { lastModified: 5 })], {
+      targetKbId: 'kb-team-retry',
+      targetKbName: '协作库',
+    })
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 20))
+    await flushPromises()
+
+    expect(state.tasks[0].state).toBe('error')
+    expect(state.tasks[0].fileId).toBe('f-instant-keep')
+    expect(api.initUpload).toHaveBeenCalledTimes(1)
+    expect(api.bindKbFiles).toHaveBeenCalledTimes(1)
+
+    resumeTask(state.tasks[0])
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 20))
+    await flushPromises()
+
+    expect(api.initUpload).toHaveBeenCalledTimes(1)
+    expect(api.bindKbFiles).toHaveBeenCalledTimes(2)
+    expect(api.bindKbFiles).toHaveBeenLastCalledWith(
+      'kb-team-retry',
+      { fileIds: ['f-instant-keep'] },
+      { signal: expect.any(AbortSignal) },
+    )
+    expect(state.tasks[0].state).toBe('instant')
+
+    // 2) 分片上传完成但首次绑定失败 -> resumeTask 不重新 init/uploadChunk/complete，只补做绑定
+    resetWorkspace()
+    api.initUpload.mockClear()
+    api.uploadChunk.mockClear()
+    api.completeUpload.mockClear()
+    api.bindKbFiles.mockClear()
+
+    api.initUpload.mockResolvedValueOnce({
+      fileId: 'f-chunk-keep',
+      chunkTotal: 1,
+      chunkSize: 1024,
+      uploadedIndexes: [],
+      instant: false,
+    })
+    api.uploadChunk.mockResolvedValueOnce({})
+    api.completeUpload.mockResolvedValueOnce({ fileId: 'f-chunk-keep', fileName: 'retry-chunk.md' })
+    api.bindKbFiles
+      .mockRejectedValueOnce(new Error('绑定超时'))
+      .mockResolvedValueOnce({ bound: 1, skipped: 0 })
+
+    addFiles([new File(['# retry-chunk'], 'retry-chunk.md', { lastModified: 6 })], {
+      targetKbId: 'kb-team-retry',
+      targetKbName: '协作库',
+    })
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 20))
+    await flushPromises()
+
+    expect(state.tasks[0].state).toBe('error')
+    expect(api.initUpload).toHaveBeenCalledTimes(1)
+    expect(api.uploadChunk).toHaveBeenCalledTimes(1)
+    expect(api.completeUpload).toHaveBeenCalledTimes(1)
+
+    resumeTask(state.tasks[0])
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 20))
+    await flushPromises()
+
+    expect(api.initUpload).toHaveBeenCalledTimes(1)
+    expect(api.uploadChunk).toHaveBeenCalledTimes(1)
+    expect(api.completeUpload).toHaveBeenCalledTimes(1)
+    expect(api.bindKbFiles).toHaveBeenCalledTimes(2)
+    expect(api.bindKbFiles).toHaveBeenLastCalledWith(
+      'kb-team-retry',
+      { fileIds: ['f-chunk-keep'] },
+      { signal: expect.any(AbortSignal) },
+    )
+    expect(state.tasks[0].state).toBe('done')
+    vi.unstubAllGlobals()
   })
 })

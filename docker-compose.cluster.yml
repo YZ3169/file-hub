@@ -38,6 +38,9 @@ x-app: &app
     FILE_HUB_S3_PREFIX: ${FILE_HUB_S3_PREFIX:-files/}
     FILE_HUB_S3_PATH_STYLE: ${FILE_HUB_S3_PATH_STYLE:-true}
     FILE_HUB_S3_AUTO_CREATE_BUCKET: ${FILE_HUB_S3_AUTO_CREATE_BUCKET:-true}
+    FILE_HUB_RAG_ENABLED: ${FILE_HUB_RAG_ENABLED:-false}
+    FILE_HUB_RAG_BASE_URL: ${FILE_HUB_RAG_BASE_URL:-http://rag-service:8090}
+    FILE_HUB_RAG_INTERNAL_SECRET: ${FILE_HUB_RAG_INTERNAL_SECRET:-}
     FILE_HUB_LOG_LEVEL: info
     SERVER_PORT: 8081
     TZ: Asia/Shanghai
@@ -106,9 +109,63 @@ services:
     volumes:
       - minio-data:/data
 
+  qdrant:
+    image: qdrant/qdrant:v1.12.5
+    profiles: ["rag"]
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333 && printf \"GET /readyz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\" >&3 && IFS= read -r status <&3 && [[ \"$$status\" == *\"200\"* ]]'",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  rag-service:
+    build: ./rag-service
+    profiles: ["rag"]
+    restart: unless-stopped
+    depends_on:
+      app1:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    environment:
+      FILEHUB_BASE_URL: ${RAG_FILEHUB_BASE_URL:-http://app1:8081}
+      # 启用 --profile rag 时必须设置强随机 FILE_HUB_RAG_INTERNAL_SECRET（rag-service 启动时强制校验非空且非占位口令；
+      # 此处保留 :- 避免未启用 rag profile 时 docker compose 插值报错）
+      RAG_INTERNAL_SECRET: ${FILE_HUB_RAG_INTERNAL_SECRET:-}
+      QDRANT_MODE: server
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      SQLITE_PATH: /data/rag.db
+      EMBEDDING_BASE_URL: ${RAG_EMBEDDING_BASE_URL:-}
+      EMBEDDING_API_KEY: ${RAG_EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-}
+      CHAT_BASE_URL: ${RAG_CHAT_BASE_URL:-}
+      CHAT_API_KEY: ${RAG_CHAT_API_KEY:-}
+      CHAT_MODEL: ${RAG_CHAT_MODEL:-}
+      RERANK_BASE_URL: ${RAG_RERANK_BASE_URL:-}
+      RERANK_API_KEY: ${RAG_RERANK_API_KEY:-}
+      RERANK_MODEL: ${RAG_RERANK_MODEL:-}
+      EXTERNAL_PARSER_URL: ${RAG_EXTERNAL_PARSER_URL:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - rag-data:/data
+
 volumes:
   mysql-data:
   redis-data:
   # 两个实例必须挂同一个卷；换成 NFS/SMB 时也要保证原子 rename
   file-data:
   minio-data:
+  qdrant-data:
+  rag-data:

@@ -8,11 +8,33 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FileLockRegistryTest {
 
     private final FileLockRegistry locks = new FileLockRegistry();
+
+    @Test
+    @DisplayName("不同 key 即使哈希相同，也能独立取得写锁")
+    void collidingKeysCanBeLockedIndependently() throws Exception {
+        assertEquals("Aa".hashCode(), "BB".hashCode());
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> locks.writeVoid("Aa", () -> {
+            entered.countDown();
+            await(release);
+        }));
+        holder.start();
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            assertTrue(locks.tryWrite("BB", () -> {}));
+            assertFalse(locks.tryWrite("Aa", () -> {}));
+        } finally {
+            release.countDown();
+            holder.join(2000);
+        }
+    }
 
     @Test
     @DisplayName("同一 key 的写锁互斥：第二个合并必须等第一个释放")

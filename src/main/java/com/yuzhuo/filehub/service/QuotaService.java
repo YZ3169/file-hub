@@ -3,6 +3,7 @@ package com.yuzhuo.filehub.service;
 import com.yuzhuo.filehub.auth.UserPrincipal;
 import com.yuzhuo.filehub.common.BizException;
 import com.yuzhuo.filehub.config.StorageProperties;
+import com.yuzhuo.filehub.entity.FileInfo;
 import com.yuzhuo.filehub.entity.UserAccount;
 import com.yuzhuo.filehub.mapper.FileInfoMapper;
 import com.yuzhuo.filehub.mapper.UserAccountMapper;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDateTime;
 import java.util.function.Supplier;
 
 /**
@@ -57,11 +59,19 @@ public class QuotaService {
         if (user == null) {
             return -1L;
         }
-        long quota = quotaBytesFor(user.id());
+        return remainingBytesForOwnerId(user.id());
+    }
+
+    /** 按用户 ID 返回剩余可用字节数，-1 表示不限制 */
+    public long remainingBytesForOwnerId(Long ownerId) {
+        if (ownerId == null) {
+            return -1L;
+        }
+        long quota = quotaBytesFor(ownerId);
         if (quota < 0) {
             return -1L;
         }
-        long used = usedBytesFor(user.id());
+        long used = usedBytesFor(ownerId);
         return Math.max(0L, quota - used);
     }
 
@@ -69,12 +79,19 @@ public class QuotaService {
         if (user == null || additionalBytes <= 0) {
             return;
         }
-        long quota = quotaBytesFor(user.id());
+        checkCanAllocateForOwnerId(user.id(), additionalBytes);
+    }
+
+    public void checkCanAllocateForOwnerId(Long ownerId, long additionalBytes) {
+        if (ownerId == null || additionalBytes <= 0) {
+            return;
+        }
+        long quota = quotaBytesFor(ownerId);
         if (quota < 0) {
             return;
         }
-        long used = usedBytesFor(user.id());
-        if (used + additionalBytes > quota) {
+        long used = usedBytesFor(ownerId);
+        if (additionalBytes > quota - used) {
             throw new BizException(41001,
                     "存储空间不足：已用 " + used + " 字节，新增 " + additionalBytes + " 字节将超过配额 " + quota + " 字节");
         }
@@ -130,6 +147,98 @@ public class QuotaService {
                 checkCanAllocate(user, newBytes);
             }
             return insert.get();
+        });
+    }
+
+    /**
+     * 原地内容覆盖配额校验与条件更新：在 {@code lockForQuota(ownerId)} 事务内重查文件状态、
+     * 校验可选乐观锁哈希、执行 {@code status = 1} 条件更新，更新后再复核总配额；超限自动回滚。
+     */
+    public FileInfo updateInPlaceForOwner(Long ownerId,
+                                          Long rowId,
+                                          long newSize,
+                                          String newHash,
+                                          int chunkSize,
+                                          int chunkTotal,
+                                          String newStoragePath,
+                                          String expectedFileHash) {
+        if (transactionTemplate == null) {
+            FileInfo current = fileInfoMapper.selectById(rowId);
+            if (current == null || current.getStatus() != FileInfo.STATUS_DONE) {
+                throw new BizException(10005, "目标文件已被替换或删除");
+            }
+            if (expectedFileHash != null && !expectedFileHash.isBlank()
+                    && !expectedFileHash.equalsIgnoreCase(current.getFileHash())) {
+                throw new BizException(43013, "文件已被他人修改，请刷新后重新编辑");
+            }
+            long oldSize = current.getFileSize() == null ? 0L : current.getFileSize();
+            long delta = newSize - oldSize;
+            if (ownerId != null && delta > 0) {
+                checkCanAllocateForOwnerId(ownerId, delta);
+            }
+            LocalDateTime now = LocalDateTime.now();
+            int updated = fileInfoMapper.updateInPlaceContent(
+                    rowId, newSize, newHash, chunkSize, chunkTotal, newStoragePath, now, expectedFileHash);
+            if (updated != 1) {
+                if (expectedFileHash != null && !expectedFileHash.isBlank()) {
+                    FileInfo latest = fileInfoMapper.selectById(rowId);
+                    if (latest != null && latest.getStatus() == FileInfo.STATUS_DONE
+                            && !expectedFileHash.equalsIgnoreCase(latest.getFileHash())) {
+                        throw new BizException(43013, "文件已被他人修改，请刷新后重新编辑");
+                    }
+                }
+                throw new BizException(10005, "目标文件已被替换或删除");
+            }
+            current.setFileSize(newSize);
+            current.setFileHash(newHash);
+            current.setChunkSize(chunkSize);
+            current.setChunkTotal(chunkTotal);
+            current.setStoragePath(newStoragePath);
+            current.setUpdateTime(now);
+            return current;
+        }
+        return transactionTemplate.execute(status -> {
+            if (ownerId != null) {
+                userMapper.lockForQuota(ownerId);
+            }
+            FileInfo current = fileInfoMapper.selectById(rowId);
+            if (current == null || current.getStatus() != FileInfo.STATUS_DONE) {
+                throw new BizException(10005, "目标文件已被替换或删除");
+            }
+            if (expectedFileHash != null && !expectedFileHash.isBlank()
+                    && !expectedFileHash.equalsIgnoreCase(current.getFileHash())) {
+                throw new BizException(43013, "文件已被他人修改，请刷新后重新编辑");
+            }
+            LocalDateTime now = LocalDateTime.now();
+            int updated = fileInfoMapper.updateInPlaceContent(
+                    rowId, newSize, newHash, chunkSize, chunkTotal, newStoragePath, now, expectedFileHash);
+            if (updated != 1) {
+                if (expectedFileHash != null && !expectedFileHash.isBlank()) {
+                    FileInfo latest = fileInfoMapper.selectById(rowId);
+                    if (latest != null && latest.getStatus() == FileInfo.STATUS_DONE
+                            && !expectedFileHash.equalsIgnoreCase(latest.getFileHash())) {
+                        throw new BizException(43013, "文件已被他人修改，请刷新后重新编辑");
+                    }
+                }
+                throw new BizException(10005, "目标文件已被替换或删除");
+            }
+            if (ownerId != null) {
+                long quota = quotaBytesFor(ownerId);
+                if (quota >= 0) {
+                    long used = usedBytesFor(ownerId);
+                    if (used > quota) {
+                        throw new BizException(41001,
+                                "存储空间不足：更新后已用 " + used + " 字节，将超过配额 " + quota + " 字节");
+                    }
+                }
+            }
+            current.setFileSize(newSize);
+            current.setFileHash(newHash);
+            current.setChunkSize(chunkSize);
+            current.setChunkTotal(chunkTotal);
+            current.setStoragePath(newStoragePath);
+            current.setUpdateTime(now);
+            return current;
         });
     }
 }

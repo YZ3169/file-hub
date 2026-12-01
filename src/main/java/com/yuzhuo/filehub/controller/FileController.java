@@ -3,6 +3,7 @@ package com.yuzhuo.filehub.controller;
 import com.yuzhuo.filehub.auth.AuthException;
 import com.yuzhuo.filehub.auth.DownloadTicketService;
 import com.yuzhuo.filehub.auth.UserPrincipal;
+import com.yuzhuo.filehub.common.BizException;
 import com.yuzhuo.filehub.common.Result;
 import com.yuzhuo.filehub.config.StorageProperties;
 import com.yuzhuo.filehub.dto.CheckResponse;
@@ -14,10 +15,10 @@ import com.yuzhuo.filehub.dto.PageResponse;
 import com.yuzhuo.filehub.dto.StatsResponse;
 import com.yuzhuo.filehub.dto.UploadStatusResponse;
 import com.yuzhuo.filehub.entity.FileInfo;
+import com.yuzhuo.filehub.rag.RagProperties;
 import com.yuzhuo.filehub.service.AuditService;
 import com.yuzhuo.filehub.service.FileStorageService;
 import com.yuzhuo.filehub.storage.StorageBackend;
-import com.yuzhuo.filehub.util.FileMediaTypeResolver;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -27,9 +28,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpRange;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -44,17 +42,10 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.SequenceInputStream;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 @Slf4j
 @RestController
@@ -63,33 +54,45 @@ import java.util.UUID;
 @Tag(name = "文件", description = "初始化 / 分片 / 合并 / 列表 / 下载 / 删除")
 public class FileController {
 
-    /** 多段 Range 的上限：段数与总字节数，超过一律 416 */
-    private static final int MAX_RANGES = 8;
-    private static final long MAX_MULTIPART_BYTES = 64L * 1024 * 1024;
-    private static final byte[] CRLF = "\r\n".getBytes(StandardCharsets.US_ASCII);
-
     private final FileStorageService service;
     private final StorageBackend storageBackend;
     private final StorageProperties props;
     private final DownloadTicketService ticketService;
     private AuditService auditService;
+    private RagProperties ragProperties;
+    private FileStreamResponder streamResponder = new FileStreamResponder();
 
     @Autowired(required = false)
     public void setAuditService(AuditService auditService) {
         this.auditService = auditService;
     }
 
+    @Autowired(required = false)
+    public void setRagProperties(RagProperties ragProperties) {
+        this.ragProperties = ragProperties;
+    }
+
+    @Autowired(required = false)
+    public void setStreamResponder(FileStreamResponder streamResponder) {
+        if (streamResponder != null) {
+            this.streamResponder = streamResponder;
+        }
+    }
+
     /** desktop profile 下为 true；前端据此显示桌面版提示，不写死端口 */
     @Value("${file-hub.desktop:false}")
     private boolean desktop;
 
-    /** 前端启动时读一次，拿到分片大小和存储后端标识 */
+    /** 前端启动时读一次，拿到分片大小、存储后端标识及 RAG 开关 */
     @GetMapping("/config")
     public Result<Map<String, Object>> config() {
         return Result.ok(Map.of(
                 "chunkSize", props.getChunkSize(),
                 "backend", storageBackend.backendName(),
-                "desktop", desktop));
+                "desktop", desktop,
+                "ragEnabled", ragProperties != null && ragProperties.isEnabled(),
+                "ragMaxIndexFileBytes", ragProperties != null ? ragProperties.getMaxIndexFileBytes() : 52428800L,
+                "ragAllowedExtensions", ragProperties != null ? ragProperties.getAllowedExtensions() : List.of()));
     }
 
     /** 秒传预检 */
@@ -119,6 +122,10 @@ public class FileController {
                                     @RequestParam(value = "chunkHash", required = false) String chunkHash,
                                     @RequestPart("chunk") MultipartFile chunk,
                                     @AuthenticationPrincipal UserPrincipal user) throws IOException {
+        long maxChunkUpload = props.getChunkSize() + 1024L * 1024L;
+        if (chunk.getSize() > maxChunkUpload) {
+            throw new BizException(20001, "分片超过大小上限，请检查 chunkSize 配置");
+        }
         try (InputStream in = chunk.getInputStream()) {
             service.saveChunk(fileId, index, in, chunkHash, user);
         }
@@ -207,201 +214,13 @@ public class FileController {
             throw AuthException.unauthorized("请先登录或使用下载票据");
         }
         FileInfo info = service.requireInfo(fileId, accessor);
-        long size = info.getFileSize();
-        MediaType mediaType = inline
-                ? FileMediaTypeResolver.resolveForInline(info.getFileName())
-                : MediaType.APPLICATION_OCTET_STREAM;
-        boolean useInline = inline && FileMediaTypeResolver.isSafeInline(info.getFileName());
-        HttpHeaders headers = downloadHeaders(info, useInline);
-
-        if (rangeHeader == null || rangeHeader.isBlank()) {
-            return fullResponse(info, headers, mediaType);
-        }
-
-        List<HttpRange> ranges;
-        try {
-            ranges = HttpRange.parseRanges(rangeHeader);
-        } catch (IllegalArgumentException e) {
-            return rangeNotSatisfiable(size);
-        }
-        if (ranges.isEmpty()) {
-            return fullResponse(info, headers, mediaType);
-        }
-        // 多段请求最多 8 段、总计 64MB：再大就不值得为「并行下载」多开这么多流，
-        // 也避免一个请求被构造出几十万个区间把内存/连接占满。
-        if (ranges.size() > MAX_RANGES) {
-            return rangeNotSatisfiable(size);
-        }
-
-        long[][] spans = new long[ranges.size()][];
-        long total = 0;
-        for (int i = 0; i < ranges.size(); i++) {
-            long start;
-            long end;
-            try {
-                start = ranges.get(i).getRangeStart(size);
-                end = ranges.get(i).getRangeEnd(size);
-            } catch (IllegalArgumentException e) {
-                return rangeNotSatisfiable(size);
-            }
-            if (start < 0 || start >= size || end < start || end >= size) {
-                return rangeNotSatisfiable(size);
-            }
-            total += end - start + 1;
-            // 单段续传是一个流，剩余文件可能远大于 64MB；总量限制只约束多段响应。
-            if (ranges.size() > 1 && total > MAX_MULTIPART_BYTES) {
-                return rangeNotSatisfiable(size);
-            }
-            spans[i] = new long[]{start, end};
-        }
-
-        if (spans.length == 1) {
-            long start = spans[0][0];
-            long end = spans[0][1];
-            long length = end - start + 1;
-            InputStream in = service.openRangeForRead(info, start, length);
-            headers.set(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + size);
-            return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
-                    .headers(headers)
-                    .contentType(mediaType)
-                    .contentLength(length)
-                    .body(new InputStreamResource(new BoundedInputStream(in, length)));
-        }
-        return multipartResponse(info, headers, size, spans);
+        return streamResponder.serve(service, info, rangeHeader, inline);
     }
 
     /** 兼容旧签名的重载（供单元测试直接调用） */
     public ResponseEntity<InputStreamResource> download(
             String fileId, String ticket, String rangeHeader, UserPrincipal user) {
         return download(fileId, ticket, rangeHeader, false, user);
-    }
-
-    /**
-     * RFC 7233 的多段响应：body 由若干「分界行 + 段头 + 本段字节 + CRLF」组成，
-     * 最后以 {@code --boundary--} 收尾。所有段头都是纯 ASCII，因此 Content-Length
-     * 可以在发送前精确算出来——这对不支持 chunked 的老下载器很重要。
-     */
-    private ResponseEntity<InputStreamResource> multipartResponse(FileInfo info, HttpHeaders headers,
-                                                                  long size, long[][] spans) {
-        String boundary = "filehub-" + UUID.randomUUID().toString().replace("-", "");
-        long contentLength = 0;
-        List<InputStream> parts = new ArrayList<>(spans.length * 3 + 1);
-        try {
-            for (long[] span : spans) {
-                long start = span[0];
-                long end = span[1];
-                long length = end - start + 1;
-                byte[] partHeader = ("--" + boundary + "\r\n"
-                        + "Content-Type: application/octet-stream\r\n"
-                        + "Content-Range: bytes " + start + "-" + end + "/" + size + "\r\n\r\n")
-                        .getBytes(StandardCharsets.US_ASCII);
-                parts.add(new ByteArrayInputStream(partHeader));
-                // 每段单独打开、只暴露本段：FileChannel 直接定位，不会从文件头开始空读
-                parts.add(new BoundedInputStream(service.openRangeForRead(info, start, length), length));
-                parts.add(new ByteArrayInputStream(CRLF));
-                contentLength += partHeader.length + length + CRLF.length;
-            }
-            byte[] closing = ("--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII);
-            parts.add(new ByteArrayInputStream(closing));
-            contentLength += closing.length;
-        } catch (RuntimeException e) {
-            // 中途某个区间打不开：已经打开的流必须关掉，否则句柄泄漏
-            parts.forEach(FileController::closeQuietly);
-            throw e;
-        }
-
-        headers.set(HttpHeaders.CONTENT_TYPE, "multipart/byteranges; boundary=" + boundary);
-        return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
-                .headers(headers)
-                .contentLength(contentLength)
-                .body(new InputStreamResource(new SequenceInputStream(Collections.enumeration(parts))));
-    }
-
-    private ResponseEntity<InputStreamResource> fullResponse(FileInfo info, HttpHeaders headers, MediaType mediaType) {
-        InputStream in = service.openForRead(info);
-        return ResponseEntity.ok()
-                .headers(headers)
-                .contentType(mediaType)
-                .contentLength(info.getFileSize())
-                .body(new InputStreamResource(in));
-    }
-
-    private HttpHeaders downloadHeaders(FileInfo info, boolean inline) {
-        // 文件名可能含中文/空格，必须走 RFC 5987 的 filename* 形式，否则浏览器的响应头会乱码
-        String encoded = URLEncoder.encode(info.getFileName(), StandardCharsets.UTF_8).replace("+", "%20");
-        HttpHeaders headers = new HttpHeaders();
-        String dispositionType = inline ? "inline" : "attachment";
-        headers.set(HttpHeaders.CONTENT_DISPOSITION,
-                dispositionType + "; filename=\"" + encoded + "\"; filename*=UTF-8''" + encoded);
-        if (inline) {
-            headers.set("X-Content-Type-Options", "nosniff");
-            if (FileMediaTypeResolver.needsSandboxCsp(info.getFileName())) {
-                headers.set("Content-Security-Policy", "sandbox");
-            }
-        }
-        // 支持断点续传下载；ETag 用内容哈希，内容相同即相同版本
-        headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
-        headers.setETag("\"" + info.getFileHash() + "\"");
-        return headers;
-    }
-
-    private static ResponseEntity<InputStreamResource> rangeNotSatisfiable(long size) {
-        return ResponseEntity.<InputStreamResource>status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-                .header(HttpHeaders.CONTENT_RANGE, "bytes */" + size)
-                .build();
-    }
-
-    private static void closeQuietly(InputStream in) {
-        try {
-            in.close();
-        } catch (IOException ignored) {
-            // 关闭失败不影响已经要返回的错误
-        }
-    }
-
-    /** 只向外暴露请求区间内的字节，读完自动 EOF，避免把整个文件发出去 */
-    private static final class BoundedInputStream extends InputStream {
-        private final InputStream delegate;
-        private long remaining;
-
-        private BoundedInputStream(InputStream delegate, long limit) {
-            this.delegate = delegate;
-            this.remaining = limit;
-        }
-
-        @Override
-        public int read() throws IOException {
-            if (remaining <= 0) {
-                return -1;
-            }
-            int b = delegate.read();
-            if (b >= 0) {
-                remaining--;
-            }
-            return b;
-        }
-
-        @Override
-        public int read(byte[] b, int off, int len) throws IOException {
-            if (remaining <= 0) {
-                return -1;
-            }
-            int n = delegate.read(b, off, (int) Math.min(len, remaining));
-            if (n > 0) {
-                remaining -= n;
-            }
-            return n;
-        }
-
-        @Override
-        public int available() throws IOException {
-            return (int) Math.min(delegate.available(), remaining);
-        }
-
-        @Override
-        public void close() throws IOException {
-            delegate.close();
-        }
     }
 
     @DeleteMapping("/{fileId}")

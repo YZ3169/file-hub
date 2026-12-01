@@ -2,6 +2,7 @@ import { markRaw, reactive } from 'vue'
 import * as api from '../lib/api'
 import { ApiError } from '../lib/api'
 import { auth, clearSession, onUnauthorized, setSession } from '../lib/auth'
+import { formatBytes } from '../lib/format'
 import { Sha256 } from '../lib/sha256'
 import { relativePathOf } from '../lib/uploadFiles'
 import {
@@ -22,6 +23,52 @@ const MAX_CHUNK_RETRIES = 4
 const MAX_HEAL_ROUNDS = 2
 const ACTIVE_STATES = new Set(['queued', 'hashing', 'checking', 'uploading', 'merging'])
 const FINISHED_STATES = new Set(['done', 'instant', 'canceled'])
+const DEFAULT_RAG_MAX_INDEX_BYTES = 50 * 1024 * 1024
+const DEFAULT_RAG_ALLOWED_EXTENSIONS = [
+  'md',
+  'markdown',
+  'txt',
+  'pdf',
+  'docx',
+  'xlsx',
+  'pptx',
+  'csv',
+  'tsv',
+  'json',
+  'yml',
+  'yaml',
+  'toml',
+  'ini',
+  'conf',
+  'properties',
+  'xml',
+  'html',
+  'htm',
+  'css',
+  'scss',
+  'js',
+  'mjs',
+  'cjs',
+  'ts',
+  'tsx',
+  'jsx',
+  'vue',
+  'java',
+  'kt',
+  'kts',
+  'py',
+  'go',
+  'rs',
+  'c',
+  'h',
+  'cpp',
+  'hpp',
+  'cs',
+  'sh',
+  'sql',
+  'log',
+]
+const EXTENSIONLESS_RAG_NAMES = new Set(['readme', 'license', 'dockerfile'])
 let workspaceEpoch = 0
 let workspaceToken = auth.token
 
@@ -52,7 +99,14 @@ function uid() {
 export const state = reactive({
   booted: false,
   online: true,
-  config: { chunkSize: 5 * 1024 * 1024, backend: '', desktop: false },
+  config: {
+    chunkSize: 5 * 1024 * 1024,
+    backend: '',
+    desktop: false,
+    ragEnabled: false,
+    ragMaxIndexFileBytes: DEFAULT_RAG_MAX_INDEX_BYTES,
+    ragAllowedExtensions: DEFAULT_RAG_ALLOWED_EXTENSIONS,
+  },
   tasks: [],
   files: [],
   filesLoading: false,
@@ -160,7 +214,7 @@ function sleepBeforeRetry(backoff, task, error) {
   return sleep(delay, task)
 }
 
-function newTask(file, fingerprint, saved, targetDir = '') {
+function newTask(file, fingerprint, saved, targetDir = '', options = {}) {
   const rawRel = relativePathOf(file)
   const cleanDir = String(targetDir || '').replace(/^\/+|\/+$/g, '')
   const relPath = cleanDir ? `${cleanDir}/${rawRel || file.name}` : rawRel
@@ -185,6 +239,11 @@ function newTask(file, fingerprint, saved, targetDir = '') {
     hashMs: 0,
     hashFromCache: Boolean(saved?.hash),
     fileId: saved?.fileId || null,
+    uploadedToServer: false,
+    uploadedInstant: false,
+    targetKbId: options.targetKbId || '',
+    targetKbName: options.targetKbName || '',
+    _onBound: typeof options.onBound === 'function' ? options.onBound : null,
     chunkSize: 0,
     chunkTotal: 0,
     instant: false,
@@ -569,6 +628,100 @@ async function completeWithHeal(task) {
   }
 }
 
+function validateForKnowledgeBase(task) {
+  if (!task?.targetKbId) return ''
+  if (!task.size || task.size <= 0) {
+    return '空文件不参与知识库索引，上传入库失败'
+  }
+  const maxBytes = state.config?.ragMaxIndexFileBytes || DEFAULT_RAG_MAX_INDEX_BYTES
+  if (task.size > maxBytes) {
+    return `文件大小超过知识库索引上限（${formatBytes(maxBytes)}），上传入库失败`
+  }
+  const configuredAllowed = state.config?.ragAllowedExtensions
+  const allowed =
+    Array.isArray(configuredAllowed) && configuredAllowed.length
+      ? configuredAllowed
+      : DEFAULT_RAG_ALLOWED_EXTENSIONS
+  const rawName = String(task.name || '').trim()
+  const dot = rawName.lastIndexOf('.')
+  if (dot <= 0 || dot === rawName.length - 1) {
+    if (!EXTENSIONLESS_RAG_NAMES.has(rawName.toLowerCase())) {
+      return '暂不支持解析该文件格式，无法加入知识库'
+    }
+    return ''
+  }
+  const ext = rawName.slice(dot + 1).toLowerCase()
+  if (!allowed.some((item) => String(item).toLowerCase() === ext)) {
+    return '暂不支持解析该文件格式，无法加入知识库'
+  }
+  return ''
+}
+
+async function bindTaskToKb(task) {
+  if (!task.targetKbId || !task.fileId || !isCurrentTask(task)) return null
+  const kbLabel = task.targetKbName || '知识库'
+  task.message = `文件已上传，正在加入「${kbLabel}」…`
+  let res
+  try {
+    res = await api.bindKbFiles(
+      task.targetKbId,
+      { fileIds: [task.fileId] },
+      { signal: task.controller?.signal },
+    )
+  } catch (err) {
+    if (!isCurrentTask(task)) return null
+    if (isStopped(task) || err?.name === 'AbortError') throw err
+    const bindErr = new Error(
+      `文件已上传，但加入知识库「${kbLabel}」失败：${err?.message || '请稍后重试'}`,
+    )
+    bindErr._noPendingSave = true
+    throw bindErr
+  }
+  if (!isCurrentTask(task)) return null
+  if (res?.skipped > 0 && !res?.bound) {
+    const skipErr = new Error(`文件已上传，但格式或大小不支持知识库索引，未能加入「${kbLabel}」`)
+    skipErr._noPendingSave = true
+    throw skipErr
+  }
+  try {
+    await task._onBound?.(task.targetKbId, task.fileId, res)
+  } catch {
+    // ignore UI refresh callback failure
+  }
+  return res
+}
+
+function finishTaskSuccess(task, isInstant) {
+  task.instant = Boolean(isInstant)
+  task.state = isInstant ? 'instant' : 'done'
+  task.finishedAt = Date.now()
+  task.hashProgress = 1
+  task.completedBytes = task.size
+  task.speed = 0
+  task.eta = 0
+  if (isInstant) {
+    task.message = task.targetKbId
+      ? `秒传命中：已加入「${task.targetKbName || '知识库'}」并开始索引`
+      : '秒传命中：服务端已有相同内容（SHA-256 相同），本次上传 0 字节'
+    toast(
+      task.targetKbId
+        ? `⚡ ${task.name} 秒传完成，已加入「${task.targetKbName || '知识库'}」并开始索引`
+        : `⚡ ${task.name} 秒传完成，0 字节上传`,
+      'success',
+    )
+  } else {
+    task.message = task.targetKbId
+      ? `上传完成：已加入「${task.targetKbName || '知识库'}」并开始索引`
+      : '上传完成：服务端逐片校验 + 整文件 SHA-256 均通过'
+    toast(
+      task.targetKbId
+        ? `✅ ${task.name} 上传完成并已加入「${task.targetKbName || '知识库'}」`
+        : `✅ ${task.name} 上传完成`,
+      'success',
+    )
+  }
+}
+
 async function runTask(task) {
   if (task._running || !isCurrentTask(task)) return
   task._running = true
@@ -580,6 +733,25 @@ async function runTask(task) {
   task.startedAt = task.startedAt || Date.now()
 
   try {
+    if (task.targetKbId) {
+      const kbValidationError = validateForKnowledgeBase(task)
+      if (kbValidationError) {
+        const validationErr = new Error(kbValidationError)
+        validationErr._noPendingSave = true
+        throw validationErr
+      }
+    }
+
+    // 文件已成功落库但上次仅知识库绑定失败：重试时保留首次成功的 fileId，只补做绑定，
+    // 避免重新调用 initUpload 触发秒传新建文件记录并重复计入配额。
+    if (task.uploadedToServer && task.fileId && task.targetKbId) {
+      task.state = 'checking'
+      await bindTaskToKb(task)
+      if (!isCurrentTask(task)) return
+      finishTaskSuccess(task, Boolean(task.uploadedInstant))
+      return
+    }
+
     // 1) 新选择的 File 必须先核对完整内容：秒传不会进入服务端的合并校验，
     // 不能信任仅由 name + size + lastModified 对上的持久化哈希。
     // 同一任务暂停/继续时，仍可复用本次已经核对过的内存哈希。
@@ -619,19 +791,21 @@ async function runTask(task) {
     task.chunkTotal = init.chunkTotal
 
     if (init.instant) {
-      task.instant = true
-      task.state = 'instant'
-      task.completedBytes = task.size
-      task.finishedAt = Date.now()
-      task.speed = 0
-      task.eta = 0
-      task.message = '秒传命中：服务端已有相同内容（SHA-256 相同），本次上传 0 字节'
+      task.uploadedToServer = true
+      task.uploadedInstant = true
       removePendingTask(task.fingerprint)
       refreshPending()
-      toast(`⚡ ${task.name} 秒传完成，0 字节上传`, 'success')
+      task.completedBytes = task.size
+      task.speed = 0
+      task.eta = 0
       state.filePage.page = 1
       refreshActiveView()
       refreshStats()
+      if (task.targetKbId) {
+        await bindTaskToKb(task)
+        if (!isCurrentTask(task)) return
+      }
+      finishTaskSuccess(task, true)
       return
     }
 
@@ -659,20 +833,21 @@ async function runTask(task) {
     await completeWithHeal(task)
     if (isStopped(task)) throw stopError(task)
 
-    task.state = 'done'
-    task.finishedAt = Date.now()
-    task.hashProgress = 1
-    task.completedBytes = task.size
-    task.speed = 0
-    task.eta = 0
-    task.message = '上传完成：服务端逐片校验 + 整文件 SHA-256 均通过'
+    task.uploadedToServer = true
+    task.uploadedInstant = false
     removePendingTask(task.fingerprint)
     refreshPending()
-    toast(`✅ ${task.name} 上传完成`, 'success')
+
     // 新文件按时间排在最新一页，回到第 1 页让用户能立刻看到
     state.filePage.page = 1
     refreshActiveView()
     refreshStats()
+    if (task.targetKbId) {
+      await bindTaskToKb(task)
+      if (!isCurrentTask(task)) return
+    }
+
+    finishTaskSuccess(task, false)
   } catch (e) {
     // 退出/切换账号后的回调不能写入当前用户的缓存、断点记录或提示。
     if (!isCurrentTask(task)) return
@@ -682,14 +857,18 @@ async function runTask(task) {
     } else if (task.paused || isStopError(e)) {
       task.state = 'paused'
       task.message = task.hash ? '已暂停：继续时从断点处补传缺失分片' : '已暂停'
-      savePendingTask(task)
-      refreshPending()
+      if (!task.uploadedToServer) {
+        savePendingTask(task)
+        refreshPending()
+      }
     } else {
       task.state = 'error'
       task.errorCode = e.code || 0
       task.message = e.message || '上传失败'
-      savePendingTask(task)
-      refreshPending()
+      if (!task.uploadedToServer && !e?._noPendingSave) {
+        savePendingTask(task)
+        refreshPending()
+      }
       toast(`❌ ${task.name} 上传失败：${task.message}`, 'error')
     }
   } finally {
@@ -746,7 +925,7 @@ export function addFiles(fileList, options = {}) {
     if (saved && !saved.hash) {
       saved.hash = getCachedHash(fingerprint)
     }
-    state.tasks.push(newTask(file, fingerprint, saved, targetDir))
+    state.tasks.push(newTask(file, fingerprint, saved, targetDir, options))
     added += 1
   }
 

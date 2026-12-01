@@ -1,7 +1,8 @@
 <script setup>
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import BaseIcon from './BaseIcon.vue'
 import AppIcon from './AppIcon.vue'
+import { listKbs } from '../lib/api'
 import { addFiles, state, toast } from '../stores/uploader'
 import { auth } from '../lib/auth'
 import { formatBytes } from '../lib/format'
@@ -11,8 +12,49 @@ const input = ref(null)
 const folderInput = ref(null)
 const dragging = ref(false)
 const reading = ref(0)
+const kbs = ref([])
+const selectedKbId = ref('')
 let dragDepth = 0
 let selectionEpoch = 0
+
+const writableKbs = computed(() =>
+  kbs.value.filter((kb) => kb.myRole === 'ADMIN' || kb.myRole === 'EDITOR'),
+)
+const personalKbs = computed(() => writableKbs.value.filter((kb) => kb.spaceType === 'PERSONAL'))
+const teamKbs = computed(() => writableKbs.value.filter((kb) => kb.spaceType !== 'PERSONAL'))
+const selectedKb = computed(
+  () => writableKbs.value.find((kb) => kb.kbId === selectedKbId.value) || null,
+)
+
+async function loadWritableKbs() {
+  const epoch = selectionEpoch
+  if (!auth.token || !state.config?.ragEnabled) {
+    kbs.value = []
+    selectedKbId.value = ''
+    return
+  }
+  try {
+    const list = await listKbs()
+    if (epoch !== selectionEpoch) return
+    kbs.value = Array.isArray(list) ? list : []
+    if (selectedKbId.value && !writableKbs.value.some((kb) => kb.kbId === selectedKbId.value)) {
+      selectedKbId.value = ''
+    }
+  } catch {
+    // 知识库列表获取失败不阻塞正常文件上传
+  }
+}
+
+function enqueueFiles(files) {
+  if (selectedKb.value) {
+    addFiles(files, {
+      targetKbId: selectedKb.value.kbId,
+      targetKbName: selectedKb.value.name,
+    })
+  } else {
+    addFiles(files)
+  }
+}
 
 function onPaste(event) {
   if (!auth.token) return
@@ -37,16 +79,27 @@ function onPaste(event) {
     }
     return f
   })
-  addFiles(normalized)
+  enqueueFiles(normalized)
   toast(`已从剪贴板加入 ${normalized.length} 个文件`, 'info')
 }
 
 watch(
   () => auth.token,
-  () => selectionEpoch++,
+  () => {
+    selectionEpoch++
+    selectedKbId.value = ''
+    loadWritableKbs()
+  },
   { flush: 'sync' },
 )
-onMounted(() => window.addEventListener('paste', onPaste))
+watch(
+  () => state.config?.ragEnabled,
+  () => loadWritableKbs(),
+)
+onMounted(() => {
+  window.addEventListener('paste', onPaste)
+  loadWritableKbs()
+})
 onUnmounted(() => {
   selectionEpoch++
   window.removeEventListener('paste', onPaste)
@@ -65,7 +118,7 @@ function pickFolder() {
 }
 
 function onChange(event) {
-  if (event.target.files?.length) addFiles(event.target.files)
+  if (event.target.files?.length) enqueueFiles(event.target.files)
   else if (event.target === folderInput.value) toast('文件夹为空，没有可上传的文件', 'warn')
   event.target.value = ''
 }
@@ -97,7 +150,7 @@ async function onDrop(event) {
   try {
     const files = await collectDroppedFiles(transfer)
     if (epoch !== selectionEpoch) return
-    if (files.length) addFiles(files)
+    if (files.length) enqueueFiles(files)
     else toast('文件夹为空，没有可上传的文件', 'warn')
   } catch (error) {
     if (epoch === selectionEpoch) toast(`${error.message}；本次拖入的文件未加入队列`, 'error')
@@ -158,6 +211,27 @@ async function onDrop(event) {
         <BaseIcon name="server" :size="14" />
         {{ state.config.backend || '本地存储' }}
       </span>
+      <label
+        v-if="state.config?.ragEnabled && writableKbs.length"
+        class="pill kb-target-pill"
+        @click.stop
+      >
+        <BaseIcon name="spark" :size="14" />
+        <span>自动入库</span>
+        <select v-model="selectedKbId" class="kb-target-select" data-testid="upload-kb-select">
+          <option value="">不自动加入知识库</option>
+          <optgroup v-if="personalKbs.length" label="个人知识库">
+            <option v-for="kb in personalKbs" :key="kb.kbId" :value="kb.kbId">
+              {{ kb.name }}（个人）
+            </option>
+          </optgroup>
+          <optgroup v-if="teamKbs.length" label="团队知识库">
+            <option v-for="kb in teamKbs" :key="kb.kbId" :value="kb.kbId">
+              {{ kb.name }}（团队）
+            </option>
+          </optgroup>
+        </select>
+      </label>
     </div>
 
     <div class="drop-actions">
@@ -313,6 +387,19 @@ async function onDrop(event) {
   background: var(--panel-2);
   color: var(--muted);
   font-size: 12px;
+}
+
+.drop-meta .kb-target-pill {
+  cursor: default;
+}
+
+.kb-target-select {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
 }
 
 @media (max-width: 760px) {

@@ -35,6 +35,10 @@ file-hub:
     allow-registration: true
     # 单人桌面版：第一个注册的账号就是管理员
     first-user-admin: true
+  rag:
+    enabled: true
+    base-url: ${FILE_HUB_RAG_BASE_URL:http://127.0.0.1:8090}
+    internal-secret: ${FILE_HUB_RAG_INTERNAL_SECRET:}
 
 management:
   endpoints:
