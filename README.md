@@ -241,16 +241,16 @@ WHERE id = #{id} AND status = 0
 用户重新 `init` 续传时也会刷新一次 `update_time`——主动回来续传本身就是心跳，
 避免刚打开页面任务就被回收。超过期限一直没回来的，仍然会被清理，这时续传只能从头传。
 
-### 15. 并发一致性：按文件分段的读写锁
+### 15. 按文件和内容加读写锁
 
 几个操作会同时碰同一个文件的磁盘和数据库：并发分片上传、合并、删除、定时清理。
-这里用 `FileLockRegistry` 做单实例内的分段读写锁：
+单实例通过 `FileLockRegistry` 协调这些操作。
 
 - **分片上传拿读锁**：4 个并发分片互不阻塞；
 - **合并 / 删除 / 清理拿写锁**：必须等正在落盘的分片结束，之后再进来的分片也能看到任务已结束；
 - **秒传插入、删除最后一条引用、合并后去重拿同一把内容锁**：防止 `countByStoragePath` 数到 0
   的同时，秒传刚好插入一条指向同一物理文件的新记录；
-- 锁按 key 哈希到 256 个槽位，不为每个任务建一个锁对象，避免任务多了以后锁无限增长。
+- 每个正在使用的 key 有独立的锁。最后一个持有者或等待者退出后，注册表会移除该锁。
 
 必须强调：`FileLockRegistry` 是**进程内锁**，只在单实例部署下完整成立。多实例时把
 `file-hub.cluster.enabled` 打开，换成 `RedisLockRegistry`（Redisson `RReadWriteLock`），
@@ -454,7 +454,7 @@ KEY idx_share_expires (expires_at)
 
 ## 多实例部署（v5：共享目录 + Redis 分布式锁）
 
-默认 `file-hub.cluster.enabled=false`：分片锁是 JVM 内的分段读写锁，限流是 Caffeine，
+默认 `file-hub.cluster.enabled=false`，分片上传使用 JVM 内按文件隔离的读写锁，限流使用 Caffeine，
 **不需要 Redis**，行为和之前的单机版完全一致。
 
 打开 `file-hub.cluster.enabled=true` 后，锁和限流同时切到 Redis：

@@ -1,12 +1,13 @@
 package com.yuzhuo.filehub.common;
 
-import java.util.Objects;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 
 /**
- * 按 key 分段的读写锁（单 JVM）。
+ * 按 key 隔离的读写锁（单 JVM）。
  *
  * <p>单实例部署下，用它串行化同一个文件的落盘、合并、删除和清理：
  * 分片上传之间共享读锁（4 个并发分片互不阻塞），合并 / 删除 / 清理拿写锁。
@@ -19,28 +20,16 @@ import java.util.function.Supplier;
  */
 public class FileLockRegistry implements LockRegistry {
 
-    // 不为每个 fileId 建锁对象，避免任务多了以后锁无限增长；不同 key 撞到同一段
-    // 只会多等一会儿，不影响正确性。
-    private static final int STRIPES = 256;
-
-    private final ReentrantReadWriteLock[] stripes = new ReentrantReadWriteLock[STRIPES];
-
-    public FileLockRegistry() {
-        for (int i = 0; i < STRIPES; i++) {
-            // 公平锁：写请求排队后，新来的读请求不会再插队，避免清理/合并被分片洪峰饿死
-            stripes[i] = new ReentrantReadWriteLock(true);
-        }
+    private static final class Entry {
+        final ReentrantReadWriteLock lock = new ReentrantReadWriteLock(true);
+        int users;
     }
+
+    private final Map<String, Entry> entries = new HashMap<>();
 
     @Override
     public <T> T read(String key, Supplier<T> action) {
-        Lock lock = stripe(key).readLock();
-        lock.lock();
-        try {
-            return action.get();
-        } finally {
-            lock.unlock();
-        }
+        return withLock(key, false, action);
     }
 
     @Override
@@ -53,12 +42,18 @@ public class FileLockRegistry implements LockRegistry {
 
     @Override
     public <T> T write(String key, Supplier<T> action) {
-        Lock lock = stripe(key).writeLock();
+        return withLock(key, true, action);
+    }
+
+    private <T> T withLock(String key, boolean write, Supplier<T> action) {
+        Entry entry = retain(key);
+        Lock lock = write ? entry.lock.writeLock() : entry.lock.readLock();
         lock.lock();
         try {
             return action.get();
         } finally {
             lock.unlock();
+            release(key, entry);
         }
     }
 
@@ -71,13 +66,14 @@ public class FileLockRegistry implements LockRegistry {
     }
 
     /**
-     * 单机模式下没有别的实例竞争，tryLock 总能成功；
-     * 如果同一 JVM 内已有线程拿着写锁，就跳过本次清理（和集群模式行为一致）。
+     * 锁被其他线程占用时跳过本次清理。
      */
     @Override
     public boolean tryWrite(String key, Runnable action) {
-        Lock lock = stripe(key).writeLock();
+        Entry entry = retain(key);
+        Lock lock = entry.lock.writeLock();
         if (!lock.tryLock()) {
+            release(key, entry);
             return false;
         }
         try {
@@ -85,12 +81,20 @@ public class FileLockRegistry implements LockRegistry {
             return true;
         } finally {
             lock.unlock();
+            release(key, entry);
         }
     }
 
-    private ReentrantReadWriteLock stripe(String key) {
-        int h = Objects.hashCode(key);
-        h ^= (h >>> 16);
-        return stripes[Math.floorMod(h, STRIPES)];
+    // 等待者也持有引用，只有最后一个使用者离开后才能移除该 key 的锁。
+    private synchronized Entry retain(String key) {
+        Entry entry = entries.computeIfAbsent(key, ignored -> new Entry());
+        entry.users++;
+        return entry;
+    }
+
+    private synchronized void release(String key, Entry entry) {
+        if (--entry.users == 0) {
+            entries.remove(key);
+        }
     }
 }
