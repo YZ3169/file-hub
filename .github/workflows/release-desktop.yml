@@ -1,13 +1,10 @@
 name: Release Desktop
 
-# 打 v* 标签时构建 Windows 桌面版并自动创建 GitHub Release。
-# 也可以手动 workflow_dispatch 只构建、把产物挂在 Actions 里检查。
 
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
+    branches:
+      - 'release/v1.1.1'
 
 permissions:
   contents: write
@@ -18,11 +15,14 @@ concurrency:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/release/v1.1.1' && github.event.before == '4ea907e68e674f4ac8246020005424a2461d0767'
     name: 构建 Windows 安装包并发布
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 4ea907e68e674f4ac8246020005424a2461d0767
 
       - uses: actions/setup-java@v4
         with:
@@ -64,8 +64,8 @@ jobs:
           set -euo pipefail
           VERSION="$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout 2>/dev/null | tr -d '\r' | tail -n1)"
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
-          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
-            echo "标签 $GITHUB_REF_NAME 与 pom.xml 版本 $VERSION 不一致" >&2
+          if [ "$VERSION" != "1.1.1" ]; then
+            echo "pom.xml 版本 $VERSION 与 v1.1.1 不一致" >&2
             exit 1
           fi
           export WIX_BIN="$(cygpath -u "$RUNNER_TEMP")/wix314"
@@ -73,26 +73,19 @@ jobs:
           powershell -NoProfile -Command "Compress-Archive -Path 'build/desktop/dist/FileHub' -DestinationPath 'build/desktop/dist/FileHub-$VERSION-portable.zip' -Force"
           ls -lh build/desktop/dist/*.msi build/desktop/dist/*-portable.zip
 
-      - name: 手动触发时上传产物
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: FileHub-desktop
-          path: |
-            build/desktop/dist/*.msi
-            build/desktop/dist/*-portable.zip
-          retention-days: 14
-
       - name: 创建 GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: FileHub 桌面版 ${{ github.ref_name }}
+          tag_name: v1.1.1
+          target_commitish: 4ea907e68e674f4ac8246020005424a2461d0767
+          name: FileHub 桌面版 v1.1.1
           body: |
+            本版新增团队知识库、文档在线编辑和索引同步，修复了并发文件操作以及分享、下载和桌面同步中的权限问题。知识库问答需要另行启动 `rag-service` 并配置模型。
+
             Windows 10/11 x64 桌面版：内置 H2 数据库和 JRE，只监听 `127.0.0.1:18080`，
             不需要安装 MySQL / Docker / Java。
 
-            **[下载安装版 MSI](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/FileHub-${{ env.APP_VERSION }}.msi)** · **[下载免安装版 ZIP](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/FileHub-${{ env.APP_VERSION }}-portable.zip)**
+            **[下载安装版 MSI](https://github.com/${{ github.repository }}/releases/download/v1.1.1/FileHub-${{ env.APP_VERSION }}.msi)** · **[下载免安装版 ZIP](https://github.com/${{ github.repository }}/releases/download/v1.1.1/FileHub-${{ env.APP_VERSION }}-portable.zip)**
 
             - `FileHub-${{ env.APP_VERSION }}.msi`：日常使用推荐。按用户安装，不需要管理员权限，
               从开始菜单启动，卸载只删程序、不删数据。
