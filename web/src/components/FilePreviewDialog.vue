@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import BaseIcon from './BaseIcon.vue'
 import { createDownloadTicket, fetchTextPreview } from '../lib/api'
+import { getToken } from '../lib/auth'
 import { copyText } from '../lib/clipboard'
 import { formatBytes } from '../lib/format'
 import { parseMarkdown } from '../lib/markdown'
@@ -9,7 +10,9 @@ import { toast } from '../stores/uploader'
 
 const props = defineProps({
   file: { type: Object, required: true },
+  kbId: { type: String, default: '' },
   directUrl: { type: String, default: '' },
+  initialPage: { type: Number, default: null },
   items: { type: Array, default: () => [] },
 })
 
@@ -78,6 +81,8 @@ const markdownRendered = ref(true)
 const closeButton = ref(null)
 let disposed = false
 let previousFocus = null
+let previewSeq = 0
+let previewAbort = null
 
 const ext = computed(() => {
   const name = props.file?.fileName || ''
@@ -156,6 +161,11 @@ function toInlineUrl(url) {
 }
 
 async function initPreview() {
+  previewAbort?.abort()
+  const controller = new AbortController()
+  previewAbort = controller
+  const seq = ++previewSeq
+
   loading.value = true
   error.value = ''
   inlineUrl.value = ''
@@ -170,26 +180,49 @@ async function initPreview() {
   }
 
   try {
+    if (category.value === 'text') {
+      const token = getToken()
+      if (token && (props.kbId || !props.directUrl)) {
+        const bearerUrl = props.kbId
+          ? `/api/kb/${encodeURIComponent(props.kbId)}/files/${encodeURIComponent(props.file.fileId)}/content?inline=true`
+          : `/api/file/${encodeURIComponent(props.file.fileId)}/download?inline=true`
+        inlineUrl.value = bearerUrl
+        const res = await fetchTextPreview(bearerUrl, 2 * 1024 * 1024, {
+          auth: true,
+          signal: controller.signal,
+          fileSize: props.file?.fileSize,
+        })
+        if (disposed || seq !== previewSeq || controller.signal.aborted) return
+        textContent.value = res.text
+        textTruncated.value = res.truncated
+        return
+      }
+    }
+
     let baseUrl = props.directUrl
     if (!baseUrl) {
       const ticket = await createDownloadTicket(props.file.fileId)
-      if (disposed) return
+      if (disposed || seq !== previewSeq) return
       baseUrl = ticket.url
     }
-    const url = toInlineUrl(baseUrl)
+    let url = toInlineUrl(baseUrl)
+    if (category.value === 'pdf' && props.initialPage && props.initialPage > 0) {
+      url = `${url}#page=${props.initialPage}`
+    }
     inlineUrl.value = url
 
     if (category.value === 'text') {
       const res = await fetchTextPreview(url)
-      if (disposed) return
+      if (disposed || seq !== previewSeq || controller.signal.aborted) return
       textContent.value = res.text
       textTruncated.value = res.truncated
     }
   } catch (e) {
-    if (disposed) return
+    if (disposed || seq !== previewSeq || controller.signal.aborted || e?.name === 'AbortError')
+      return
     error.value = e.message || '加载预览失败'
   } finally {
-    if (!disposed) loading.value = false
+    if (!disposed && seq === previewSeq) loading.value = false
   }
 }
 
@@ -199,7 +232,7 @@ async function copyTextContent() {
 }
 
 watch(
-  () => [props.file?.fileId, props.directUrl],
+  () => [props.file?.fileId, props.kbId, props.directUrl],
   () => initPreview(),
 )
 
@@ -212,6 +245,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  previewAbort?.abort()
+  previewAbort = null
   window.removeEventListener('keydown', onWindowKeyDown)
   if (previousFocus?.isConnected) previousFocus.focus()
 })

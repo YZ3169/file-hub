@@ -9,8 +9,8 @@ spring:
   servlet:
     multipart:
       enabled: true
-      # 只比 chunk-size（5MB）大 1MB：接口一次只收一个分片，没必要给 512MB 的余量，
-      # 否则一个超大请求就能把 Tomcat 的临时目录/堆打满。改 chunk-size 时同步调整这里。
+      # 分片上传接口 /api/file/chunk 单个分片 5MB + 1MB 表单余量；
+      # 知识库覆盖上传已改走流式 PUT /api/kb/{kbId}/files/{fileId}/content，不受此 multipart 限制。
       max-file-size: 6MB
       max-request-size: 6MB
   datasource:
@@ -129,6 +129,22 @@ file-hub:
     trust-forwarded-headers: false
     webdav-per-minute: 300
     webdav-auth-fail-per-minute: 10
+
+  # RAG 知识库与外部 rag-service 集成（默认关闭；配合 docker compose --profile rag 或桌面启动脚本开启）
+  rag:
+    enabled: ${FILE_HUB_RAG_ENABLED:false}
+    base-url: ${FILE_HUB_RAG_BASE_URL:http://127.0.0.1:8090}
+    internal-secret: ${FILE_HUB_RAG_INTERNAL_SECRET:}
+    connect-timeout-ms: 2000
+    read-timeout-ms: 30000
+    stream-timeout-ms: 180000
+    dispatch-interval-ms: 3000
+    dispatch-batch-size: 50
+    max-retries: 8
+    outbox-retention-days: 7
+    outbox-cleanup-interval-ms: 3600000
+    max-index-file-bytes: 52428800
+    max-text-edit-bytes: 5242880
 
 # 运维端点：health 公开；metrics/prometheus 在 SecurityConfig 里要求 ADMIN
 management:

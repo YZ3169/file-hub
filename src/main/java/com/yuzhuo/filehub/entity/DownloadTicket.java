@@ -31,6 +31,9 @@ public class DownloadTicket {
     /** 分享票据签发时的 {@code file_share.auth_version}；普通下载票据为 NULL */
     private Integer shareVersion;
 
+    /** 知识库专用预览票据绑定的 kb_id；普通/分享票据为 NULL */
+    private String kbId;
+
     private LocalDateTime expiresAt;
 
     private LocalDateTime createdAt;

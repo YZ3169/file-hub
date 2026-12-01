@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError,
+  fetchTextPreview,
   getPublicConfig,
   getPublicShareMeta,
   listFiles,
@@ -239,5 +240,95 @@ describe('api request', () => {
     expect(verifyPath).toBe(`/api/public/share/${'A'.repeat(43)}/verify`)
     expect(verifyOptions.method).toBe('POST')
     expect(JSON.parse(verifyOptions.body)).toEqual({ code: 'K7Q2' })
+  })
+
+  it('fetchTextPreview 遇到非 2xx 业务错误 JSON 时提取 msg 并拒绝', async () => {
+    fetchMock.mockResolvedValue(
+      response({ code: 20006, msg: '存储中的文件缺失或大小不符，无法下载', data: null }, 500, {
+        'Content-Type': 'application/json',
+      }),
+    )
+
+    await expect(fetchTextPreview('/api/kb/k1/files/f1/content')).rejects.toThrow(
+      '存储中的文件缺失或大小不符，无法下载',
+    )
+  })
+
+  it('fetchTextPreview 遇到无 Content-Disposition 的 HTTP 200 业务错误 JSON 时也会拒绝', async () => {
+    fetchMock.mockResolvedValue(
+      response({ code: 20006, msg: '存储中的文件缺失或大小不符，无法下载', data: null }, 200, {
+        'Content-Type': 'application/json',
+      }),
+    )
+
+    await expect(fetchTextPreview('/api/kb/k1/files/f1/content')).rejects.toThrow(
+      '存储中的文件缺失或大小不符，无法下载',
+    )
+  })
+
+  it('fetchTextPreview 遇到带 Content-Disposition 的合法 .json 文件仍正常返回正文', async () => {
+    const jsonContent = JSON.stringify({ code: 20006, msg: 'sample' })
+    fetchMock.mockResolvedValue(
+      response(jsonContent, 200, {
+        'Content-Type': 'application/json',
+        'Content-Disposition': 'attachment; filename="sample.json"',
+      }),
+    )
+
+    await expect(fetchTextPreview('/api/kb/k1/files/f1/content')).resolves.toEqual({
+      text: jsonContent,
+      truncated: false,
+      totalSize: jsonContent.length,
+    })
+  })
+
+  it('fetchTextPreview 遇到 0 字节文件 416 Content-Range: bytes */0 时返回空文本', async () => {
+    fetchMock.mockResolvedValue(
+      response('', 416, {
+        'Content-Range': 'bytes */0',
+      }),
+    )
+
+    await expect(fetchTextPreview('/api/kb/k1/files/empty/content')).resolves.toEqual({
+      text: '',
+      truncated: false,
+      totalSize: 0,
+    })
+  })
+
+  it('fetchTextPreview 已知 fileSize === 0 时省略 Range 头，auth: true 时携带 Bearer Token', async () => {
+    setSession({ token: 'tok-preview', user: { id: 1, username: 'alice', role: 'USER' } })
+    fetchMock.mockResolvedValue(response('', 200, { 'Content-Type': 'text/plain' }))
+
+    await expect(
+      fetchTextPreview('/api/kb/k1/files/empty/content?inline=true', 1024, {
+        auth: true,
+        fileSize: 0,
+      }),
+    ).resolves.toEqual({
+      text: '',
+      truncated: false,
+      totalSize: 0,
+    })
+
+    const [, options] = fetchMock.mock.calls[0]
+    expect(options.headers.Range).toBeUndefined()
+    expect(options.headers.Authorization).toBe('Bearer tok-preview')
+  })
+
+  it('fetchTextPreview 存在 ETag 响应头时剥离引号并返回 etag 作为乐观锁版本', async () => {
+    fetchMock.mockResolvedValue(
+      response('hello', 200, {
+        'Content-Type': 'text/plain',
+        ETag: '"abc123def"',
+      }),
+    )
+
+    await expect(fetchTextPreview('/api/kb/k1/files/f1/content')).resolves.toEqual({
+      text: 'hello',
+      truncated: false,
+      totalSize: 5,
+      etag: 'abc123def',
+    })
   })
 })

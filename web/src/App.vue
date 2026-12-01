@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import BaseIcon from './components/BaseIcon.vue'
 import AppIcon from './components/AppIcon.vue'
 import UploadZone from './components/UploadZone.vue'
@@ -14,7 +14,9 @@ import AccountDialog from './components/AccountDialog.vue'
 import AuditPanel from './components/AuditPanel.vue'
 import AdminUsersPanel from './components/AdminUsersPanel.vue'
 import DesktopSyncPanel from './components/DesktopSyncPanel.vue'
+import KnowledgeBaseView from './components/KnowledgeBaseView.vue'
 import ShareView from './components/ShareView.vue'
+import { getPendingEditGrantCount } from './lib/api'
 import {
   applyTheme,
   bootstrap,
@@ -46,11 +48,16 @@ function parseShareHash() {
 
 const shareToken = ref(parseShareHash())
 
-function onHashChange() {
+async function onHashChange() {
   const token = parseShareHash()
   shareToken.value = token
-  // 从分享页回到工作台：之前跳过了 bootstrap，这里补上
-  if (!token && !state.booted) bootstrap()
+  // 从分享页回到工作台：之前跳过了 bootstrap，这里补上并刷新待审批计数
+  if (!token) {
+    if (!state.booted) {
+      await bootstrap()
+    }
+    await refreshPendingEditCount()
+  }
 }
 
 const flow = [
@@ -61,11 +68,50 @@ const flow = [
 ]
 
 const isAdmin = computed(() => auth.user?.role === 'ADMIN')
+const mainView = ref('files')
+const pendingEditCount = ref(0)
 const showIntegrity = ref(false)
 const showAccount = ref(false)
 const showAudit = ref(false)
 const showUsers = ref(false)
 const showSync = ref(false)
+let pendingEditSeq = 0
+
+async function refreshPendingEditCount() {
+  const seq = ++pendingEditSeq
+  if (!auth.token || !state.config?.ragEnabled) {
+    pendingEditCount.value = 0
+    return
+  }
+  try {
+    const res = await getPendingEditGrantCount()
+    if (seq !== pendingEditSeq) return
+    pendingEditCount.value = res?.count ?? 0
+  } catch {
+    if (seq !== pendingEditSeq) return
+    pendingEditCount.value = 0
+  }
+}
+
+watch(
+  () => [auth.token, state.config?.ragEnabled],
+  ([token, ragEnabled], [prevToken]) => {
+    if (token !== prevToken || !token) {
+      mainView.value = 'files'
+      pendingEditCount.value = 0
+      pendingEditSeq++
+    }
+    if (!ragEnabled) {
+      if (mainView.value === 'kb') mainView.value = 'files'
+      pendingEditCount.value = 0
+      pendingEditSeq++
+      return
+    }
+    if (token && !shareToken.value) {
+      refreshPendingEditCount()
+    }
+  },
+)
 
 const resumableHint = computed(() =>
   state.pendingResumable.filter((p) => !state.tasks.some((t) => t.fingerprint === p.fingerprint)),
@@ -79,11 +125,14 @@ const finishedCount = computed(
   () => state.tasks.filter((t) => ['done', 'instant', 'canceled'].includes(t.state)).length,
 )
 
-onMounted(() => {
+onMounted(async () => {
   applyTheme()
   window.addEventListener('hashchange', onHashChange)
   // 分享页可能来自未登录的访客：不要触发工作区 bootstrap
-  if (!shareToken.value) bootstrap()
+  if (!shareToken.value) {
+    await bootstrap()
+    await refreshPendingEditCount()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -132,6 +181,17 @@ onBeforeUnmount(() => {
           @click="toggleTheme"
         >
           <BaseIcon :name="state.theme === 'dark' ? 'sun' : 'moon'" :size="17" />
+        </button>
+        <button
+          v-if="auth.token && state.config?.ragEnabled"
+          class="btn btn-ghost btn-sm"
+          type="button"
+          data-testid="kb-nav-button"
+          @click="mainView = mainView === 'kb' ? 'files' : 'kb'"
+        >
+          <BaseIcon name="spark" :size="14" />
+          {{ mainView === 'kb' ? '返回文件' : '知识库' }}
+          <span v-if="pendingEditCount > 0" class="nav-badge">{{ pendingEditCount }}</span>
         </button>
         <button
           v-if="auth.token && state.config.desktop"
@@ -207,6 +267,10 @@ onBeforeUnmount(() => {
         </div>
         <span class="footer-note">file-hub v2 · 登录后开始传输</span>
       </footer>
+    </main>
+
+    <main v-else-if="mainView === 'kb' && state.config?.ragEnabled" class="page">
+      <KnowledgeBaseView @pending-count-change="pendingEditCount = $event" />
     </main>
 
     <main v-else class="page">

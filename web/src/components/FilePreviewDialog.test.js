@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/api', () => ({
   createDownloadTicket: vi.fn(),
@@ -15,12 +15,18 @@ vi.mock('../stores/uploader', () => ({
 }))
 
 import { createDownloadTicket, fetchTextPreview } from '../lib/api'
+import { clearSession, setSession } from '../lib/auth'
 import FilePreviewDialog from './FilePreviewDialog.vue'
 
 describe('FilePreviewDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    clearSession({ notify: false })
     createDownloadTicket.mockResolvedValue({ url: '/api/file/f-1/download?ticket=tk' })
+  })
+
+  afterEach(() => {
+    clearSession({ notify: false })
   })
 
   it('图片文件渲染 img 且附带 inline=true 参数', async () => {
@@ -120,5 +126,38 @@ describe('FilePreviewDialog', () => {
     await wrapper.setProps({ file: second })
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))
     expect(wrapper.emitted('select')?.[2]).toEqual([first])
+    wrapper.unmount()
+  })
+
+  it('登录态纯文本预览优先使用 Authorization Bearer，不申请 ticket', async () => {
+    setSession({ token: 'tok-prev', user: { id: 1, username: 'alice', role: 'USER' } })
+    fetchTextPreview.mockResolvedValue({ text: 'hello', truncated: false, totalSize: 5 })
+
+    const w1 = mount(FilePreviewDialog, {
+      props: { file: { fileId: 'f-plain', fileName: 'readme.txt', fileSize: 5 } },
+    })
+    await flushPromises()
+    expect(createDownloadTicket).not.toHaveBeenCalled()
+    expect(fetchTextPreview).toHaveBeenCalledWith(
+      '/api/file/f-plain/download?inline=true',
+      2 * 1024 * 1024,
+      expect.objectContaining({ auth: true, fileSize: 5 }),
+    )
+    w1.unmount()
+
+    const w2 = mount(FilePreviewDialog, {
+      props: {
+        kbId: 'kb-9',
+        file: { fileId: 'f-kb', fileName: 'doc.md', fileSize: 0 },
+        directUrl: '/api/kb/kb-9/files/f-kb/content?ticket=should-not-use',
+      },
+    })
+    await flushPromises()
+    expect(fetchTextPreview).toHaveBeenLastCalledWith(
+      '/api/kb/kb-9/files/f-kb/content?inline=true',
+      2 * 1024 * 1024,
+      expect.objectContaining({ auth: true, fileSize: 0 }),
+    )
+    w2.unmount()
   })
 })

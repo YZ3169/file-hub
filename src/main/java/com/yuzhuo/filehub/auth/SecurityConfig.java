@@ -1,6 +1,10 @@
 package com.yuzhuo.filehub.auth;
 
+import com.yuzhuo.filehub.rag.RagInternalAuthFilter;
+import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -30,6 +34,13 @@ public class SecurityConfig {
 
     private final AuthProperties authProperties;
 
+    private RagInternalAuthFilter ragInternalAuthFilter;
+
+    @Autowired(required = false)
+    public void setRagInternalAuthFilter(RagInternalAuthFilter ragInternalAuthFilter) {
+        this.ragInternalAuthFilter = ragInternalAuthFilter;
+    }
+
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder(10);
@@ -53,6 +64,15 @@ public class SecurityConfig {
     public FilterRegistrationBean<BearerTokenFilter> bearerTokenFilterRegistration(
             BearerTokenFilter filter) {
         FilterRegistrationBean<BearerTokenFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
+    @ConditionalOnBean(RagInternalAuthFilter.class)
+    public FilterRegistrationBean<RagInternalAuthFilter> ragInternalAuthFilterRegistration(
+            RagInternalAuthFilter filter) {
+        FilterRegistrationBean<RagInternalAuthFilter> registration = new FilterRegistrationBean<>(filter);
         registration.setEnabled(false);
         return registration;
     }
@@ -91,6 +111,7 @@ public class SecurityConfig {
                                         + "form-action 'self'; "
                                         + "frame-ancestors 'self'")))
                 .authorizeHttpRequests(auth -> {
+                    auth.dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll();
                     auth.requestMatchers("/", "/index.html", "/assets/**", "/favicon.svg",
                             "/classic.html", "/download.html", "/error").permitAll();
                     if (authProperties.isDocsPublic()) {
@@ -113,14 +134,26 @@ public class SecurityConfig {
                             // 下载与打包下载接口由 Controller 内部校验 Bearer 或短期票据
                             .requestMatchers(HttpMethod.GET, "/api/file/*/download").permitAll()
                             .requestMatchers(HttpMethod.GET, "/api/file/zip").permitAll()
-                            // WebDAV 由独立 Filter 走 HTTP Basic / Bearer 鉴权与限流
-                            .requestMatchers("/dav", "/dav/**").permitAll()
+                            // 知识库文件只读预览由 KbController 内部校验 Bearer 或 KB 专用短期票据
+                            .requestMatchers(HttpMethod.GET, "/api/kb/*/files/*/content").permitAll();
+                    // RAG 服务间内部接口由 RagInternalAuthFilter 校验 X-Rag-Internal-Secret；
+                    // 若 Filter 未注册（如切片测试），必须 Fail-Closed 拒绝访问。
+                    if (ragInternalAuthFilter != null) {
+                        auth.requestMatchers("/api/internal/rag", "/api/internal/rag/**").permitAll();
+                    } else {
+                        auth.requestMatchers("/api/internal/rag", "/api/internal/rag/**").denyAll();
+                    }
+                    // WebDAV 由独立 Filter 走 HTTP Basic / Bearer 鉴权与限流
+                    auth.requestMatchers("/dav", "/dav/**").permitAll()
                             .requestMatchers("/api/admin/**").hasRole("ADMIN")
                             .requestMatchers("/actuator/**").hasRole("ADMIN")
                             .requestMatchers("/api/**").authenticated()
                             .anyRequest().permitAll();
-                })
-                .addFilterBefore(bearerTokenFilter, UsernamePasswordAuthenticationFilter.class);
+                });
+        if (ragInternalAuthFilter != null) {
+            http.addFilterBefore(ragInternalAuthFilter, UsernamePasswordAuthenticationFilter.class);
+        }
+        http.addFilterBefore(bearerTokenFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 }

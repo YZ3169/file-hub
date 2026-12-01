@@ -14,6 +14,9 @@ import java.util.List;
 @Mapper
 public interface FileInfoMapper extends BaseMapper<FileInfo> {
 
+    @Select("SELECT * FROM file_info WHERE file_id = #{fileId} AND status = 1 FOR UPDATE")
+    FileInfo lockDoneByFileId(@Param("fileId") String fileId);
+
     /**
      * 秒传查询：同 hash + 同大小且已完成的文件才算命中。
      *
@@ -127,6 +130,22 @@ public interface FileInfoMapper extends BaseMapper<FileInfo> {
     @Update("UPDATE file_info SET status = 1, deleted_at = NULL, update_time = #{now} "
             + "WHERE id = #{id} AND status = 2")
     int restoreFromTrash(@Param("id") Long id, @Param("now") LocalDateTime now);
+
+    /** 原地内容覆盖条件更新：仅当记录仍为已完成态且（若指定）哈希匹配乐观锁时更新 */
+    @Update("<script>UPDATE file_info SET file_size = #{fileSize}, file_hash = #{fileHash}, "
+            + "chunk_size = #{chunkSize}, chunk_total = #{chunkTotal}, "
+            + "storage_path = #{storagePath}, update_time = #{now} "
+            + "WHERE id = #{id} AND status = 1"
+            + "<if test='expectedFileHash != null and expectedFileHash != \"\"'> "
+            + "AND file_hash = #{expectedFileHash}</if></script>")
+    int updateInPlaceContent(@Param("id") Long id,
+                             @Param("fileSize") long fileSize,
+                             @Param("fileHash") String fileHash,
+                             @Param("chunkSize") int chunkSize,
+                             @Param("chunkTotal") int chunkTotal,
+                             @Param("storagePath") String storagePath,
+                             @Param("now") LocalDateTime now,
+                             @Param("expectedFileHash") String expectedFileHash);
 
     /** 配额统计：包含上传中、已完成及回收站占用，防止并发上传或删后传绕过配额 */
     @Select("SELECT COALESCE(SUM(file_size), 0) FROM file_info "

@@ -22,3 +22,10 @@ web/.vite/
 web/playwright-report/
 web/test-results/
 web/coverage/
+
+# RAG python companion service local env & data
+rag-service/.venv/
+rag-service/data/
+rag-service/.env
+rag-service/.pytest_cache/
+rag-service/**/__pycache__/

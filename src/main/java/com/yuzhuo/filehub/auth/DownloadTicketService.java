@@ -60,6 +60,28 @@ public class DownloadTicketService {
         return new DownloadTicketResponse(raw, expiresAt, url);
     }
 
+    /** 签发团队/个人知识库专用只读预览票据（与普通下载和分享票据严格隔离） */
+    public DownloadTicketResponse issueForKb(String fileId, String kbId, UserPrincipal user) {
+        if (kbId == null || kbId.isBlank()) {
+            throw new IllegalArgumentException("kbId 不能为空");
+        }
+        String raw = OpaqueToken.generate();
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime expiresAt = now.plusMinutes(Math.max(1, properties.getTicketTtlMinutes()));
+
+        DownloadTicket ticket = new DownloadTicket();
+        ticket.setTicketHash(OpaqueToken.hash(raw));
+        ticket.setFileId(fileId);
+        ticket.setUserId(user.id());
+        ticket.setKbId(kbId);
+        ticket.setExpiresAt(expiresAt);
+        ticket.setCreatedAt(now);
+        ticketMapper.insert(ticket);
+
+        String url = "/api/kb/" + kbId + "/files/" + fileId + "/content?ticket=" + raw;
+        return new DownloadTicketResponse(raw, expiresAt, url);
+    }
+
     /** 取消或重置分享时，立即删除该分享签发过的票据（清理用；真正的失效靠授权版本） */
     public int revokeByShareId(Long shareId) {
         if (shareId == null) {
@@ -68,8 +90,22 @@ public class DownloadTicketService {
         return ticketMapper.deleteByShareId(shareId);
     }
 
+    public int revokeByKbId(String kbId) {
+        if (kbId == null || kbId.isBlank()) {
+            return 0;
+        }
+        return ticketMapper.deleteByKbId(kbId);
+    }
+
+    public int revokeByKbAndUser(String kbId, Long userId) {
+        if (kbId == null || kbId.isBlank() || userId == null) {
+            return 0;
+        }
+        return ticketMapper.deleteByKbAndUser(kbId, userId);
+    }
+
     /**
-     * 兑换票据。无效、过期、文件不匹配、用户被禁用、所属分享已失效都返回 null。
+     * 兑换普通/分享票据。无效、过期、文件不匹配、用户被禁用、所属分享已失效，或属于知识库专用票据都返回 null。
      */
     public UserPrincipal resolve(String fileId, String rawTicket) {
         if (rawTicket == null || rawTicket.isBlank()) {
@@ -77,21 +113,35 @@ public class DownloadTicketService {
         }
         LocalDateTime now = LocalDateTime.now();
         DownloadTicket ticket = ticketMapper.findValid(OpaqueToken.hash(rawTicket), fileId, now);
-        if (ticket == null || !shareStillAuthorizes(ticket, now)) {
+        if (ticket == null || ticket.getKbId() != null || !shareStillAuthorizes(ticket, now)) {
             return null;
         }
         return activeUser(ticket);
     }
 
-    /** 校验严格绑定到指定 shareId 的下载票据，防止跨分享或普通下载票据混淆绕过提取码/次数限制 */
+    /** 校验严格绑定到指定 shareId 的下载票据，防止跨分享或普通/KB 下载票据混淆绕过提取码/次数限制 */
     public UserPrincipal resolveForShare(String fileId, Long shareId, String rawTicket) {
         if (rawTicket == null || rawTicket.isBlank() || shareId == null) {
             return null;
         }
         LocalDateTime now = LocalDateTime.now();
         DownloadTicket ticket = ticketMapper.findValid(OpaqueToken.hash(rawTicket), fileId, now);
-        if (ticket == null || ticket.getShareId() == null || !ticket.getShareId().equals(shareId)
+        if (ticket == null || ticket.getKbId() != null
+                || ticket.getShareId() == null || !ticket.getShareId().equals(shareId)
                 || !shareStillAuthorizes(ticket, now)) {
+            return null;
+        }
+        return activeUser(ticket);
+    }
+
+    /** 校验严格绑定到指定 kbId 的只读预览票据 */
+    public UserPrincipal resolveForKb(String fileId, String kbId, String rawTicket) {
+        if (rawTicket == null || rawTicket.isBlank() || kbId == null || kbId.isBlank()) {
+            return null;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        DownloadTicket ticket = ticketMapper.findValid(OpaqueToken.hash(rawTicket), fileId, now);
+        if (ticket == null || ticket.getShareId() != null || !kbId.equals(ticket.getKbId())) {
             return null;
         }
         return activeUser(ticket);
