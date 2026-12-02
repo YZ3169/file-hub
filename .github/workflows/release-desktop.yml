@@ -10,19 +10,27 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-desktop-${{ github.ref }}
+  group: release-desktop-refs/tags/v1.1.1
   cancel-in-progress: false
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/release/v1.1.1' && github.event.before == '4ea907e68e674f4ac8246020005424a2461d0767'
-    name: 构建 Windows 安装包并发布
+    if: github.ref == 'refs/heads/release/v1.1.1' && github.event.before == '38e9ba2bf898129983457b870e913d186eccfad3'
+    name: 构建并检查 Windows 安装包
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 4ea907e68e674f4ac8246020005424a2461d0767
+          ref: 275f4d13f9535ce68b02f92785d0cbb3776cdf41
+
+      - name: 检出本次发布的校验程序
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: publication
+          persist-credentials: false
+          sparse-checkout: .github/reissue
 
       - uses: actions/setup-java@v4
         with:
@@ -73,39 +81,53 @@ jobs:
           powershell -NoProfile -Command "Compress-Archive -Path 'build/desktop/dist/FileHub' -DestinationPath 'build/desktop/dist/FileHub-$VERSION-portable.zip' -Force"
           ls -lh build/desktop/dist/*.msi build/desktop/dist/*-portable.zip
 
-      - name: 创建 GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: 对比 EXE、JAR、MSI 和 ZIP 中的笔尖图标
+        env:
+          ICON_SHA256: 74d194c071b9ce13877349ba3507e532f33c40888284cd7f6d172890793712ca
+        run: python publication/.github/reissue/verify_icons.py
+
+      - name: 保存已验证的两个发布包
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: v1.1.1
-          target_commitish: 4ea907e68e674f4ac8246020005424a2461d0767
-          name: FileHub 桌面版 v1.1.1
-          body: |
-            本版新增团队知识库、文档在线编辑和索引同步，修复了并发文件操作以及分享、下载和桌面同步中的权限问题。知识库问答需要另行启动 `rag-service` 并配置模型。
+          name: filehub-v1.1.1-verified
+          path: |
+            build/desktop/dist/FileHub-1.1.1.msi
+            build/desktop/dist/FileHub-1.1.1-portable.zip
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
 
-            Windows 10/11 x64 桌面版：内置 H2 数据库和 JRE，只监听 `127.0.0.1:18080`，
-            不需要安装 MySQL / Docker / Java。
+  publish:
+    name: 更新现有 v1.1.1 发布
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 275f4d13f9535ce68b02f92785d0cbb3776cdf41
 
-            **[下载安装版 MSI](https://github.com/${{ github.repository }}/releases/download/v1.1.1/FileHub-${{ env.APP_VERSION }}.msi)** · **[下载免安装版 ZIP](https://github.com/${{ github.repository }}/releases/download/v1.1.1/FileHub-${{ env.APP_VERSION }}-portable.zip)**
+      - name: 检出本次发布的校验程序
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: publication
+          persist-credentials: false
+          sparse-checkout: .github/reissue
 
-            - `FileHub-${{ env.APP_VERSION }}.msi`：日常使用推荐。按用户安装，不需要管理员权限，
-              从开始菜单启动，卸载只删程序、不删数据。
-              安装时选择的目录是上级目录，安装程序会自动创建 `FileHub` 子文件夹
-              （例如选择 `D:\` 会安装到 `D:\FileHub`）。
-            - `FileHub-${{ env.APP_VERSION }}-portable.zip`：免安装，完整解压后双击文件夹内的 `FileHub.exe`。
-            - `Source code` 压缩包是项目源码，不是可直接运行的桌面软件。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-            独立窗口需要 Microsoft Edge WebView2 Runtime；若提示缺失，请从
-            [Microsoft 官方页面](https://developer.microsoft.com/microsoft-edge/webview2/)安装。
-            安装包未做代码签名，Windows 可能提示「未知发布者」。请确认来源为本项目的
-            GitHub Releases，并核对资产的 SHA-256 校验值；无法确认来源时不要运行。
+      - uses: actions/download-artifact@v4
+        with:
+          name: filehub-v1.1.1-verified
+          path: build/desktop/dist
 
-            数据保存在 `%LOCALAPPDATA%\FileHubData`；第一次注册的账号自动成为管理员。
-            免安装版同样使用此数据目录。升级或迁移前请退出程序并备份数据目录。
-            界面在独立窗口中打开，不占用默认浏览器；关闭窗口时可以选择最小化到系统托盘
-            或直接退出，托盘菜单也可以退出。
-          files: |
-            build/desktop/dist/*.msi
-            build/desktop/dist/*-portable.zip
-          fail_on_unmatched_files: true
-          draft: false
-          prerelease: false
+      - name: 校验上传哈希并替换安装包和标签
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SOURCE: 275f4d13f9535ce68b02f92785d0cbb3776cdf41
+          PYTHONUTF8: '1'
+        run: python publication/.github/reissue/reissue.py
