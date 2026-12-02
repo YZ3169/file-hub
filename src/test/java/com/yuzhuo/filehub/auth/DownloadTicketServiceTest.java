@@ -1,5 +1,6 @@
 package com.yuzhuo.filehub.auth;
 
+import com.yuzhuo.filehub.config.ShareProperties;
 import com.yuzhuo.filehub.dto.DownloadTicketResponse;
 import com.yuzhuo.filehub.entity.DownloadTicket;
 import com.yuzhuo.filehub.entity.FileShare;
@@ -47,7 +48,8 @@ class DownloadTicketServiceTest {
     void setUp() {
         AuthProperties properties = new AuthProperties();
         properties.setTicketTtlMinutes(5);
-        service = new DownloadTicketService(ticketMapper, userMapper, properties, shareMapper);
+        service = new DownloadTicketService(ticketMapper, userMapper, properties, shareMapper,
+                new ShareProperties(), null);
     }
 
     @Test

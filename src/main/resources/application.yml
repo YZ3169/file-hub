@@ -70,6 +70,7 @@ file-hub:
 
   # 登录 / 会话 / 管理员初始化
   auth:
+    single-session: ${FILE_HUB_AUTH_SINGLE_SESSION:false}
     # 会话有效期（小时）。Token 是不透明随机串，数据库只存 SHA-256。
     token-ttl-hours: 168
     # 浏览器下载票据有效期（分钟）；票据绑定 file + user，脚本仍可直接用 Bearer。
@@ -96,6 +97,7 @@ file-hub:
 
   # 提取码分享：4 位码 + 失败锁定；分享主战场是服务器/Docker 部署。
   share:
+    require-auth: ${FILE_HUB_SHARE_REQUIRE_AUTH:false}
     # 连续输错多少次锁定（真正的防爆破在每分享的锁定，不在 IP 限流）
     code-max-attempts: 10
     # 锁定时长（分钟）
@@ -126,7 +128,7 @@ file-hub:
     # 匿名提取的总闸：单个 IP 每分钟上限。token 的写法由客户端控制，不能只按 token 分桶
     share-global-per-minute: 120
     # 默认不信任 X-Forwarded-For；只有放在可信反向代理后面时才打开。
-    trust-forwarded-headers: false
+    trust-forwarded-headers: ${FILE_HUB_TRUST_FORWARDED_HEADERS:false}
     webdav-per-minute: 300
     webdav-auth-fail-per-minute: 10
 

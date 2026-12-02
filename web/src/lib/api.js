@@ -473,19 +473,19 @@ export const resetShareCode = (token) =>
   request(`/api/share/${encodeURIComponent(token)}/reset-code`, { method: 'POST' })
 
 // ---- 提取码分享（匿名，绝不带 Authorization）----
-// 匿名页可能同时存在已登录会话；带上 Bearer 只会让 401 误清会话，没有意义。
+// 默认匿名访问；受保护的分享由调用方显式附带当前会话。
 
 export const getPublicConfig = () => request('/api/file/config', { auth: false })
 
-export const getPublicShareMeta = (token) =>
-  request(`/api/public/share/${encodeURIComponent(token)}`, { auth: false })
+export const getPublicShareMeta = (token, { auth = false } = {}) =>
+  request(`/api/public/share/${encodeURIComponent(token)}`, { auth })
 
-export const verifyShareCode = (token, code) =>
+export const verifyShareCode = (token, code, { auth = false } = {}) =>
   request(`/api/public/share/${encodeURIComponent(token)}/verify`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code }),
-    auth: false,
+    auth,
   })
 
 // ---- 管理员：完整性检查 ----

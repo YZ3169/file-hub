@@ -17,15 +17,52 @@ namespace FileHubShell
 {
     internal static class Program
     {
-        internal const string WindowTitle = "FileHub";
+        internal static string WindowTitle { get { return Remote ? "FileHub 联机版" : "FileHub"; } }
         internal const int AppPort = 18080;
-        internal static readonly string AppUrl = "http://127.0.0.1:" + AppPort;
+        internal static string AppUrl = "http://127.0.0.1:" + AppPort;
+        internal static bool Remote;
+        internal static readonly string ClientDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FileHubClient");
+        internal static readonly string UserConfig = Path.Combine(ClientDir, "server.url");
+
+        internal static bool TryServer(string value, out Uri uri)
+        {
+            return Uri.TryCreate(value.Trim(), UriKind.Absolute, out uri)
+                    && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+                    && uri.Host.Length > 0 && uri.UserInfo.Length == 0
+                    && uri.AbsolutePath == "/" && uri.Query.Length == 0 && uri.Fragment.Length == 0;
+        }
+
+        private static void ReadServer()
+        {
+            string bundled = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "server.url");
+#if ONLINE_CLIENT
+            Remote = true;
+#else
+            // The installed standalone edition keeps its own backend and profile.
+            Remote = File.Exists(bundled) || (!File.Exists(Path.Combine(
+                    AppDomain.CurrentDomain.BaseDirectory, "FileHubBackend.exe")) && File.Exists(UserConfig));
+#endif
+            if (!Remote) return;
+            AppUrl = null;
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            string config = File.Exists(UserConfig) ? UserConfig : bundled;
+            try
+            {
+                Uri uri;
+                if (File.Exists(config) && TryServer(File.ReadAllText(config), out uri))
+                    AppUrl = uri.GetLeftPart(UriPartial.Authority);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
 
         private static Mutex instanceMutex;
 
         [STAThread]
         private static void Main(string[] args)
         {
+            ReadServer();
             bool startMinimized = false;
             if (args != null)
             {
@@ -40,7 +77,7 @@ namespace FileHubShell
             }
 
             bool createdNew;
-            instanceMutex = new Mutex(true, "Local\\FileHubShell_SingleInstance", out createdNew);
+            instanceMutex = new Mutex(true, Remote ? "Local\\FileHubClient_SingleInstance" : "Local\\FileHubShell_SingleInstance", out createdNew);
             if (!createdNew)
             {
                 ActivateExistingWindow();
@@ -86,6 +123,9 @@ namespace FileHubShell
     {
         private readonly WebView2 webView;
         private readonly Label loadingLabel;
+        private readonly FlowLayoutPanel recoveryActions = new FlowLayoutPanel();
+        private readonly System.Windows.Forms.Timer healthTimer = new System.Windows.Forms.Timer();
+        private bool checkingHealth;
         private NotifyIcon trayIcon;
         private Process backend;
         private bool ownBackend;
@@ -126,6 +166,22 @@ namespace FileHubShell
             webView.Visible = false;
             Controls.Add(webView);
 
+            if (Program.Remote)
+            {
+                recoveryActions.Dock = DockStyle.Bottom;
+                recoveryActions.Height = 80;
+                recoveryActions.Visible = false;
+                recoveryActions.Padding = new Padding(24, 8, 0, 0);
+                Button retry = new Button { Text = "重新连接", AutoSize = true };
+                Button change = new Button { Text = "修改服务器地址…", AutoSize = true };
+                retry.Click += delegate { NavigateRemote(); };
+                change.Click += delegate { ChangeServer(); };
+                recoveryActions.Controls.Add(retry);
+                recoveryActions.Controls.Add(change);
+                Controls.Add(recoveryActions);
+                healthTimer.Interval = 15000;
+                healthTimer.Tick += CheckRemoteHealth;
+            }
             CreateTrayIcon();
 
             Shown += OnShown;
@@ -166,8 +222,10 @@ namespace FileHubShell
                     delegate { RestoreFromTray(); });
             menu.Items.Add(ShellUi.T("复制访问地址", "Copy URL"), null,
                     delegate { CopyAppUrl(); });
-            menu.Items.Add(ShellUi.T("打开数据目录", "Open data folder"), null,
-                    delegate { OpenDataDir(); });
+            if (Program.Remote)
+                menu.Items.Add("修改服务器地址…", null, delegate { RestoreFromTray(); ChangeServer(); });
+            else
+                menu.Items.Add(ShellUi.T("打开数据目录", "Open data folder"), null, delegate { OpenDataDir(); });
 
             ToolStripMenuItem autoStartItem = new ToolStripMenuItem(
                     ShellUi.T("开机自启动", "Start on login"));
@@ -189,7 +247,7 @@ namespace FileHubShell
         }
 
         private const string AutoStartRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string AutoStartValueName = "FileHub";
+        private static string AutoStartValueName { get { return Program.Remote ? "FileHubClient" : "FileHub"; } }
 
         private void CopyAppUrl()
         {
@@ -272,16 +330,15 @@ namespace FileHubShell
                 string webviewDir = Path.Combine(dataDir, "webview2");
                 Directory.CreateDirectory(webviewDir);
 
-                if (!IsServerUp())
+                if (!Program.Remote)
                 {
-                    StartBackend();
-                }
-
-                string waitError = await WaitForServerAsync(TimeSpan.FromSeconds(90));
-                if (waitError != null)
-                {
-                    ShowStartupError(waitError);
-                    return;
+                    if (!IsServerUp(Program.AppUrl)) StartBackend();
+                    string waitError = await WaitForServerAsync(TimeSpan.FromSeconds(90));
+                    if (waitError != null)
+                    {
+                        ShowStartupError(waitError);
+                        return;
+                    }
                 }
 
                 try
@@ -301,6 +358,11 @@ namespace FileHubShell
                     return;
                 }
                 webReady = true;
+                if (Program.Remote)
+                {
+                    NavigateRemote();
+                    return;
+                }
                 webView.Visible = true;
                 webView.BringToFront();
                 loadingLabel.Visible = false;
@@ -324,16 +386,22 @@ namespace FileHubShell
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = true;
             core.Settings.IsZoomControlEnabled = true;
-            core.Settings.IsWebMessageEnabled = true;
+            core.Settings.IsWebMessageEnabled = !Program.Remote;
 
             core.NavigationStarting += OnNavigationStarting;
             core.NewWindowRequested += OnNewWindowRequested;
-            core.WebMessageReceived += OnWebMessageReceived;
-            core.Navigate(Program.AppUrl);
+            if (Program.Remote)
+                core.NavigationCompleted += OnRemoteNavigationCompleted;
+            else
+            {
+                core.WebMessageReceived += OnWebMessageReceived;
+                core.Navigate(Program.AppUrl);
+            }
         }
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
+            if (Program.Remote || !IsAppUri(e.Source)) return;
             string msg = e.WebMessageAsJson;
             if (msg == null || !msg.Contains("\"pickFolder\""))
             {
@@ -475,6 +543,97 @@ namespace FileHubShell
             return sb.ToString();
         }
 
+        private void NavigateRemote()
+        {
+            if (!webReady || exiting) return;
+            healthTimer.Stop();
+            if (Program.AppUrl == null)
+            {
+                ShowOffline();
+                return;
+            }
+            loadingLabel.Text = "正在连接服务器…";
+            loadingLabel.Visible = true;
+            webView.Visible = false;
+            recoveryActions.Visible = false;
+            webView.CoreWebView2.Navigate(Program.AppUrl);
+        }
+
+        private void OnRemoteNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (exiting || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+            if (!e.IsSuccess || e.HttpStatusCode >= 400)
+            {
+                ShowOffline();
+                return;
+            }
+            loadingLabel.Visible = false;
+            recoveryActions.Visible = false;
+            webView.Visible = true;
+            webView.BringToFront();
+            healthTimer.Start();
+        }
+
+        private async void CheckRemoteHealth(object sender, EventArgs e)
+        {
+            if (checkingHealth || exiting) return;
+            checkingHealth = true;
+            string url = Program.AppUrl;
+            try
+            {
+                bool online = await Task.Run(() => IsServerUp(url));
+                if (!online && !exiting && url == Program.AppUrl) ShowOffline();
+            }
+            finally { checkingHealth = false; }
+        }
+
+        private void ShowOffline()
+        {
+            healthTimer.Stop();
+            webView.Visible = false;
+            loadingLabel.Visible = true;
+            loadingLabel.Text = Program.AppUrl == null ? "请设置 FileHub 服务器地址。"
+                    : "暂时无法连接服务器\n\n请确认网络连接，或稍后重新连接。";
+            recoveryActions.Visible = true;
+            recoveryActions.BringToFront();
+        }
+
+        private void ChangeServer()
+        {
+            using (Form dialog = new Form())
+            {
+                dialog.Text = "修改服务器地址";
+                dialog.StartPosition = FormStartPosition.CenterParent;
+                dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dialog.MaximizeBox = dialog.MinimizeBox = false;
+                dialog.ClientSize = new Size(440, 114);
+                Label label = new Label { Text = "FileHub 服务网址", Left = 12, Top = 12, AutoSize = true };
+                TextBox input = new TextBox { Text = Program.AppUrl ?? "", Left = 12, Top = 34, Width = 416 };
+                Button save = new Button { Text = "保存并连接", Left = 322, Top = 72, Width = 106 };
+                dialog.Controls.AddRange(new Control[] { label, input, save });
+                dialog.AcceptButton = save;
+                save.Click += delegate
+                {
+                    Uri uri;
+                    if (!Program.TryServer(input.Text, out uri))
+                    {
+                        MessageBox.Show(dialog, "请输入完整的 HTTP 或 HTTPS 服务地址，仅包含主机和可选端口。");
+                        return;
+                    }
+                    try
+                    {
+                        Directory.CreateDirectory(Program.ClientDir);
+                        string address = uri.GetLeftPart(UriPartial.Authority);
+                        File.WriteAllText(Program.UserConfig, address, new UTF8Encoding(false));
+                        Program.AppUrl = address;
+                        dialog.DialogResult = DialogResult.OK;
+                    }
+                    catch (Exception ex) { MessageBox.Show(dialog, "保存地址失败：" + ex.Message); }
+                };
+                if (dialog.ShowDialog(this) == DialogResult.OK) NavigateRemote();
+            }
+        }
+
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
         {
             if (IsAppUri(e.Uri))
@@ -504,7 +663,7 @@ namespace FileHubShell
             {
                 return false;
             }
-            if (uri.StartsWith("about:blank", StringComparison.OrdinalIgnoreCase))
+            if (!Program.Remote && uri == "about:blank")
             {
                 return true;
             }
@@ -512,9 +671,10 @@ namespace FileHubShell
             try
             {
                 Uri parsed = new Uri(uri);
-                return parsed.Scheme == Uri.UriSchemeHttp
-                        && parsed.Host == "127.0.0.1"
-                        && parsed.Port == Program.AppPort
+                Uri target;
+                return Uri.TryCreate(Program.AppUrl, UriKind.Absolute, out target)
+                        && parsed.Scheme == target.Scheme && parsed.IdnHost == target.IdnHost
+                        && parsed.Port == target.Port
                         && string.IsNullOrEmpty(parsed.UserInfo);
             }
             catch (UriFormatException)
@@ -595,7 +755,7 @@ namespace FileHubShell
                 {
                     return ShellUi.T("窗口已关闭。", "The window has been closed.");
                 }
-                if (IsServerUp())
+                if (IsServerUp(Program.AppUrl))
                 {
                     return null;
                 }
@@ -614,14 +774,15 @@ namespace FileHubShell
                     "The backend was not ready within 90 seconds. Please check the application log.");
         }
 
-        private static bool IsServerUp()
+        private static bool IsServerUp(string url)
         {
             try
             {
-                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(Program.AppUrl + "/actuator/health");
-                request.Proxy = null;
-                request.Timeout = 1200;
-                request.ReadWriteTimeout = 1200;
+                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url + "/actuator/health");
+                if (!Program.Remote) request.Proxy = null;
+                request.AllowAutoRedirect = false;
+                request.Timeout = Program.Remote ? 8000 : 1200;
+                request.ReadWriteTimeout = request.Timeout;
                 request.KeepAlive = false;
                 using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
                 {
@@ -767,6 +928,7 @@ namespace FileHubShell
             }
             try
             {
+                healthTimer.Dispose();
                 webView.Dispose();
             }
             catch (Exception)
@@ -796,7 +958,7 @@ namespace FileHubShell
         private static string GetDataDir()
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return Path.Combine(local, "FileHubData");
+            return Program.Remote ? Program.ClientDir : Path.Combine(local, "FileHubData");
         }
 
         private static void OpenExternal(string uri)

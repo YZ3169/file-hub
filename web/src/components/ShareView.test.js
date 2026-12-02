@@ -10,6 +10,9 @@ vi.mock('../lib/api', () => {
   }
   return {
     ApiError,
+    getConfig: vi.fn().mockResolvedValue({}),
+    me: vi.fn(),
+    login: vi.fn(),
     getPublicConfig: vi.fn(),
     getPublicShareMeta: vi.fn(),
     saveShareToMySpace: vi.fn(),
@@ -21,6 +24,7 @@ vi.mock('../lib/api', () => {
 
 import {
   ApiError,
+  login,
   getPublicConfig,
   getPublicShareMeta,
   saveShareToMySpace,
@@ -64,6 +68,24 @@ describe('ShareView', () => {
     auth.token = null
     getPublicConfig.mockResolvedValue({ desktop: false, chunkSize: 1024 })
     getPublicShareMeta.mockResolvedValue({ state: 'ACTIVE', expiresAt: null, locked: false })
+  })
+
+  it('受保护的分享在原页登录后加载，凭据失效后回到登录卡片', async () => {
+    getPublicConfig.mockResolvedValue({ shareRequireAuth: true })
+    login.mockResolvedValue({ token: 'active', user: { id: 3 } })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(getPublicShareMeta).not.toHaveBeenCalled()
+    await wrapper.get('input[autocomplete="username"]').setValue('alice')
+    await wrapper.get('input[type="password"]').setValue('password123')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(getPublicShareMeta).toHaveBeenCalledWith(TOKEN, { auth: true })
+    verifyShareCode.mockRejectedValueOnce(Object.assign(new Error('请重新登录'), { status: 401 }))
+    await wrapper.get('[data-testid="share-code-input"]').setValue('K7Q2')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('input[type="password"]').exists()).toBe(true)
   })
 
   it('分享不存在时显示链接无效', async () => {
@@ -116,7 +138,7 @@ describe('ShareView', () => {
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
-    expect(verifyShareCode).toHaveBeenCalledWith(TOKEN, 'ZZZZ')
+    expect(verifyShareCode).toHaveBeenCalledWith(TOKEN, 'ZZZZ', { auth: false })
     expect(wrapper.find('[role="alert"]').text()).toContain('还可尝试 9 次')
   })
 
@@ -255,7 +277,7 @@ describe('ShareView', () => {
 
     await wrapper.find('form').trigger('submit')
     await flushPromises()
-    expect(verifyShareCode).toHaveBeenCalledWith(TOKEN, '')
+    expect(verifyShareCode).toHaveBeenCalledWith(TOKEN, '', { auth: false })
 
     await wrapper.find('[data-testid="share-preview"]').trigger('click')
     expect(wrapper.find('[data-testid="preview-stub"]').exists()).toBe(true)

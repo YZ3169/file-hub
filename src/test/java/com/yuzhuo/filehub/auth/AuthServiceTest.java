@@ -103,6 +103,18 @@ class AuthServiceTest {
     }
 
     @Test
+    void singleSessionKeepsOnlyNewToken() {
+        properties.setSingleSession(true);
+        UserAccount user = account("alice", "correct-password", 1);
+        when(userMapper.findByUsernameForUpdate("alice")).thenReturn(user);
+        when(tokenService.issue(user)).thenReturn(new TokenService.IssuedToken("new-token", LocalDateTime.now().plusDays(1)));
+        assertEquals("new-token", service.login(new LoginRequest("alice", "correct-password")).token());
+        var order = org.mockito.Mockito.inOrder(tokenService);
+        order.verify(tokenService).issue(user);
+        order.verify(tokenService).revokeOthersForUser(user.getId(), "new-token");
+    }
+
+    @Test
     @DisplayName("注册：密码只存 BCrypt 摘要，用户名重复返回 409/40006")
     void registerHashesPasswordAndRejectsDuplicate() {
         doAnswer(inv -> {

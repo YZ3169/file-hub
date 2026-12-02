@@ -1,5 +1,6 @@
 package com.yuzhuo.filehub.auth;
 
+import com.yuzhuo.filehub.config.ShareProperties;
 import com.yuzhuo.filehub.rag.RagInternalAuthFilter;
 import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
@@ -33,6 +34,8 @@ public class SecurityConfig {
     private final SecurityJsonWriter jsonWriter;
 
     private final AuthProperties authProperties;
+
+    private final ShareProperties shareProperties;
 
     private RagInternalAuthFilter ragInternalAuthFilter;
 
@@ -121,6 +124,11 @@ public class SecurityConfig {
                         auth.requestMatchers("/swagger-ui.html", "/swagger-ui/**",
                                 "/v3/api-docs/**").hasRole("ADMIN");
                     }
+                    // 开启分享登录后，这两个端点由下方 /api/** 的 authenticated() 保护。
+                    if (!shareProperties.isRequireAuth()) {
+                        auth.requestMatchers(HttpMethod.GET, "/api/public/share/*").permitAll()
+                                .requestMatchers(HttpMethod.POST, "/api/public/share/*/verify").permitAll();
+                    }
                     // health 给容器探针用，不要求 Token；metrics/prometheus 仍要 ADMIN
                     auth.requestMatchers("/actuator/health", "/actuator/health/**",
                             "/actuator/info").permitAll()
@@ -128,9 +136,6 @@ public class SecurityConfig {
                             .requestMatchers("/api/file/config").permitAll()
                             // 桌面外壳用独立随机凭据 + 回环校验签发本地目录授权，不走用户 Bearer 登录
                             .requestMatchers(HttpMethod.POST, "/api/desktop/sync/shell-grant").permitAll()
-                            // 匿名提取：只放行公共前缀；管理接口 /api/share/** 仍需登录
-                            .requestMatchers(HttpMethod.GET, "/api/public/share/*").permitAll()
-                            .requestMatchers(HttpMethod.POST, "/api/public/share/*/verify").permitAll()
                             // 下载与打包下载接口由 Controller 内部校验 Bearer 或短期票据
                             .requestMatchers(HttpMethod.GET, "/api/file/*/download").permitAll()
                             .requestMatchers(HttpMethod.GET, "/api/file/zip").permitAll()

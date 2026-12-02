@@ -27,5 +27,8 @@ web/coverage/
 rag-service/.venv/
 rag-service/data/
 rag-service/.env
+/.env.online
 rag-service/.pytest_cache/
 rag-service/**/__pycache__/
+
+/.env

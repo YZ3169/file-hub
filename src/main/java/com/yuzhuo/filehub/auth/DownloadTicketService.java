@@ -1,5 +1,6 @@
 package com.yuzhuo.filehub.auth;
 
+import com.yuzhuo.filehub.config.ShareProperties;
 import com.yuzhuo.filehub.dto.DownloadTicketResponse;
 import com.yuzhuo.filehub.entity.DownloadTicket;
 import com.yuzhuo.filehub.entity.FileShare;
@@ -32,6 +33,15 @@ public class DownloadTicketService {
     private final AuthProperties properties;
 
     private final FileShareMapper shareMapper;
+    private final ShareProperties shareProperties;
+    private final TokenService sessions;
+
+    public static final String SHARE_COOKIE = "FileHubShareSession";
+
+    public static String shareBinding(String authorization) {
+        String token = TokenService.extractBearer(authorization);
+        return token == null || token.isBlank() ? null : OpaqueToken.hash(token);
+    }
 
     public DownloadTicketResponse issue(String fileId, UserPrincipal user) {
         return issue(fileId, user, null, null);
@@ -42,12 +52,21 @@ public class DownloadTicketService {
     }
 
     public DownloadTicketResponse issue(String fileId, UserPrincipal user, Long shareId, Integer shareVersion) {
-        String raw = OpaqueToken.generate();
+        return issue(fileId, user, shareId, shareVersion, null);
+    }
+
+    public DownloadTicketResponse issue(String fileId, UserPrincipal user, Long shareId, Integer shareVersion,
+                                        String sessionBinding) {
+        boolean protectedShare = shareId != null && shareProperties.isRequireAuth();
+        if (protectedShare && sessionBinding == null) {
+            throw AuthException.unauthorized("请先登录");
+        }
+        String raw = (protectedShare ? "s." : "") + OpaqueToken.generate();
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime expiresAt = now.plusMinutes(Math.max(1, properties.getTicketTtlMinutes()));
 
         DownloadTicket ticket = new DownloadTicket();
-        ticket.setTicketHash(OpaqueToken.hash(raw));
+        ticket.setTicketHash(OpaqueToken.hash(protectedShare ? raw + ":" + sessionBinding : raw));
         ticket.setFileId(fileId);
         ticket.setUserId(user.id());
         ticket.setShareId(shareId);
@@ -108,11 +127,15 @@ public class DownloadTicketService {
      * 兑换普通/分享票据。无效、过期、文件不匹配、用户被禁用、所属分享已失效，或属于知识库专用票据都返回 null。
      */
     public UserPrincipal resolve(String fileId, String rawTicket) {
+        return resolve(fileId, rawTicket, null);
+    }
+
+    public UserPrincipal resolve(String fileId, String rawTicket, String sessionBinding) {
         if (rawTicket == null || rawTicket.isBlank()) {
             return null;
         }
         LocalDateTime now = LocalDateTime.now();
-        DownloadTicket ticket = ticketMapper.findValid(OpaqueToken.hash(rawTicket), fileId, now);
+        DownloadTicket ticket = findDownloadTicket(fileId, rawTicket, sessionBinding, now);
         if (ticket == null || ticket.getKbId() != null || !shareStillAuthorizes(ticket, now)) {
             return null;
         }
@@ -121,17 +144,36 @@ public class DownloadTicketService {
 
     /** 校验严格绑定到指定 shareId 的下载票据，防止跨分享或普通/KB 下载票据混淆绕过提取码/次数限制 */
     public UserPrincipal resolveForShare(String fileId, Long shareId, String rawTicket) {
+        return resolveForShare(fileId, shareId, rawTicket, null);
+    }
+
+    public UserPrincipal resolveForShare(String fileId, Long shareId, String rawTicket, String sessionBinding) {
         if (rawTicket == null || rawTicket.isBlank() || shareId == null) {
             return null;
         }
         LocalDateTime now = LocalDateTime.now();
-        DownloadTicket ticket = ticketMapper.findValid(OpaqueToken.hash(rawTicket), fileId, now);
+        DownloadTicket ticket = findDownloadTicket(fileId, rawTicket, sessionBinding, now);
         if (ticket == null || ticket.getKbId() != null
                 || ticket.getShareId() == null || !ticket.getShareId().equals(shareId)
                 || !shareStillAuthorizes(ticket, now)) {
             return null;
         }
         return activeUser(ticket);
+    }
+
+    // 浏览器的分享 Cookie 只携带会话摘要。有效票据与签发时的会话一起兑换。
+    private DownloadTicket findDownloadTicket(String fileId, String raw, String binding, LocalDateTime now) {
+        if (raw.startsWith("s.")) {
+            if (binding == null || binding.length() != 64 || sessions.authenticateHash(binding) == null) {
+                return null;
+            }
+            return ticketMapper.findValid(OpaqueToken.hash(raw + ":" + binding), fileId, now);
+        }
+        DownloadTicket ticket = ticketMapper.findValid(OpaqueToken.hash(raw), fileId, now);
+        if (ticket != null && ticket.getShareId() != null && shareProperties.isRequireAuth()) {
+            return null;
+        }
+        return ticket;
     }
 
     /** 校验严格绑定到指定 kbId 的只读预览票据 */

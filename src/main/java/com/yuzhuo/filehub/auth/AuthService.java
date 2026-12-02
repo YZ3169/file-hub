@@ -100,21 +100,31 @@ public class AuthService {
         return issue(account);
     }
 
+    @Transactional
     public AuthResponse login(LoginRequest request) {
-        UserAccount account = verifyCredentials(request.username(), request.password());
+        UserAccount account = verifyCredentials(request.username(), request.password(), properties.isSingleSession());
         log.info("用户登录成功 id={} username={}", account.getId(), account.getUsername());
         if (auditService != null) {
             auditService.record(account.getId(), account.getUsername(), "LOGIN",
                     "USER", String.valueOf(account.getId()), null, null);
         }
-        return issue(account);
+        AuthResponse response = issue(account);
+        if (properties.isSingleSession()) {
+            tokenService.revokeOthersForUser(account.getId(), response.token());
+        }
+        return response;
     }
 
     /** 校验账号密码与可用状态（登录和 WebDAV HTTP Basic 复用） */
     public UserAccount verifyCredentials(String rawUsername, String rawPassword) {
+        return verifyCredentials(rawUsername, rawPassword, false);
+    }
+
+    private UserAccount verifyCredentials(String rawUsername, String rawPassword, boolean lockAccount) {
         String username = rawUsername == null ? "" : rawUsername.trim();
         String password = rawPassword == null ? "" : rawPassword;
-        UserAccount account = userMapper.findByUsername(username);
+        UserAccount account = lockAccount ? userMapper.findByUsernameForUpdate(username)
+                : userMapper.findByUsername(username);
         boolean tooLong = password.getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_BYTES;
         if (account == null) {
             passwordEncoder.matches(password, dummyHash);

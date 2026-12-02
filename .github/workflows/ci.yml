@@ -45,6 +45,27 @@ jobs:
       - run: npm run test:unit
       - run: npm run build
 
+  rag-service:
+    name: RAG 伴生服务测试
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rag-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: rag-service/requirements.txt
+
+      - name: 安装依赖并运行 pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "pytest>=8.3.0" "pytest-asyncio>=0.24.0"
+          PYTHONPATH=. pytest -q
+
   ui-e2e:
     name: 浏览器端到端
     runs-on: ubuntu-latest
@@ -388,11 +409,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 校验干净建表 + 重复执行 migrate-v8-features.sql
+      - name: 校验干净建表 + 重复执行 migrate-v8-features.sql 与 migrate-v9-rag.sql
         run: |
           mysql -h 127.0.0.1 -uroot -pfilehub-ci < src/main/resources/schema.sql
           mysql -h 127.0.0.1 -uroot -pfilehub-ci < scripts/migrate-v8-features.sql
           mysql -h 127.0.0.1 -uroot -pfilehub-ci < scripts/migrate-v8-features.sql
+          mysql -h 127.0.0.1 -uroot -pfilehub-ci file_hub < scripts/migrate-v9-rag.sql
+          mysql -h 127.0.0.1 -uroot -pfilehub-ci file_hub < scripts/migrate-v9-rag.sql
 
       - name: 模拟旧版表结构升级并二次验证幂等性
         run: |
@@ -407,7 +430,12 @@ jobs:
           "
           mysql -h 127.0.0.1 -uroot -pfilehub-ci < scripts/migrate-v8-features.sql
           mysql -h 127.0.0.1 -uroot -pfilehub-ci < scripts/migrate-v8-features.sql
+          mysql -h 127.0.0.1 -uroot -pfilehub-ci file_hub < scripts/migrate-v9-rag.sql
+          mysql -h 127.0.0.1 -uroot -pfilehub-ci file_hub < scripts/migrate-v9-rag.sql
           mysql -h 127.0.0.1 -uroot -pfilehub-ci -e "USE file_hub; SHOW TABLES; DESCRIBE download_ticket;"
+          mysql -h 127.0.0.1 -uroot -pfilehub-ci -N -e "USE file_hub; SHOW TABLES;" | grep -qx 'kb_space'
+          mysql -h 127.0.0.1 -uroot -pfilehub-ci -N -e "USE file_hub; SHOW TABLES;" | grep -qx 'rag_outbox_event'
+          mysql -h 127.0.0.1 -uroot -pfilehub-ci -N -e "USE file_hub; DESCRIBE download_ticket;" | grep -q '^kb_id[[:space:]]'
 
   docker-build:
     name: Docker 镜像构建校验
@@ -417,3 +445,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: 构建多阶段 Docker 镜像
         run: docker build -t file-hub:ci .
+      - name: 构建 RAG 伴生服务 Docker 镜像
+        run: docker build -t file-hub-rag:ci ./rag-service

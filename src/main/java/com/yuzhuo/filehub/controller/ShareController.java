@@ -1,6 +1,9 @@
 package com.yuzhuo.filehub.controller;
 
 import com.yuzhuo.filehub.auth.UserPrincipal;
+import com.yuzhuo.filehub.auth.DownloadTicketService;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.bind.annotation.RequestHeader;
 import com.yuzhuo.filehub.common.Result;
 import com.yuzhuo.filehub.dto.CreateShareRequest;
 import com.yuzhuo.filehub.dto.FileVO;
@@ -64,7 +67,8 @@ public class ShareController {
     @PostMapping("/{token}/save")
     public Result<FileVO> saveToMySpace(@PathVariable String token,
                                         @Valid @RequestBody(required = false) ShareSaveRequest request,
+                                        @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
                                         @AuthenticationPrincipal UserPrincipal user) {
-        return Result.ok(shareService.saveToMySpace(token, request, user));
+        return Result.ok(shareService.saveToMySpace(token, request, user, DownloadTicketService.shareBinding(authorization)));
     }
 }

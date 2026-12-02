@@ -10,6 +10,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "file-hub.share")
 public class ShareProperties {
 
+    private boolean requireAuth;
+
     /** 连续输错多少次锁定 */
     private int codeMaxAttempts = 10;
 

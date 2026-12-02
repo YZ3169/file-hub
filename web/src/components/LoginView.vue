@@ -5,6 +5,9 @@ import { getConfig, login, register } from '../lib/api'
 import { setSession } from '../lib/auth'
 import { startWorkspace } from '../stores/uploader'
 
+const props = defineProps({ skipWorkspace: Boolean })
+const emit = defineEmits(['authenticated'])
+
 const mode = ref('login')
 const username = ref('')
 const password = ref('')
@@ -57,7 +60,8 @@ async function submit() {
       : await login(name, password.value)
     setSession({ token: res.token, user: res.user })
     password.value = ''
-    await startWorkspace()
+    if (!props.skipWorkspace) await startWorkspace()
+    emit('authenticated')
   } catch (e) {
     if (e.status === 429) {
       error.value = '尝试过于频繁，请稍后再试'
@@ -81,7 +85,13 @@ async function submit() {
         <span class="auth-icon"><BaseIcon name="shield" :size="22" /></span>
         <div>
           <h1>{{ isRegister ? '创建账号' : '登录 file-hub' }}</h1>
-          <p>文件按账号隔离；登录后即可继续未完成的上传。</p>
+          <p>
+            {{
+              skipWorkspace
+                ? '登录后继续提取当前分享的文件。'
+                : '文件按账号隔离；登录后即可继续未完成的上传。'
+            }}
+          </p>
         </div>
       </div>
 

@@ -46,8 +46,11 @@ public class TokenService {
         if (raw == null || raw.length() < 20 || raw.length() > 256) {
             return null;
         }
-        UserSession session = sessionMapper.findActive(
-                OpaqueToken.hash(raw), LocalDateTime.now());
+        return authenticateHash(OpaqueToken.hash(raw));
+    }
+
+    UserPrincipal authenticateHash(String tokenHash) {
+        UserSession session = sessionMapper.findActive(tokenHash, LocalDateTime.now());
         if (session == null) {
             return null;
         }

@@ -1,10 +1,12 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import LoginView from './LoginView.vue'
 import BaseIcon from './BaseIcon.vue'
 import FilePreviewDialog from './FilePreviewDialog.vue'
 import {
   ApiError,
   getPublicConfig,
+  me,
   getPublicShareMeta,
   saveShareToMySpace,
   verifyShareCode,
@@ -16,6 +18,8 @@ const props = defineProps({
   token: { type: String, required: true },
 })
 
+const requireAuth = ref(false)
+const loginRequired = ref(false)
 const loading = ref(true)
 const meta = ref(null)
 const loadError = ref(null)
@@ -68,9 +72,15 @@ async function loadMeta() {
   loading.value = true
   loadError.value = null
   try {
-    meta.value = await getPublicShareMeta(props.token)
+    const cfg = await getPublicConfig()
+    desktop.value = cfg?.desktop === true
+    requireAuth.value = cfg?.shareRequireAuth === true
+    loginRequired.value = requireAuth.value && !auth.token
+    if (loginRequired.value) return
+    meta.value = await getPublicShareMeta(props.token, { auth: requireAuth.value })
     now.value = Date.now()
   } catch (e) {
+    if (requestLogin(e)) return
     loadError.value = {
       code: e instanceof ApiError ? e.code : 0,
       message: e.message || '加载分享失败',
@@ -78,6 +88,18 @@ async function loadMeta() {
   } finally {
     loading.value = false
   }
+}
+
+function requestLogin(error) {
+  if (error.status !== 401) return false
+  requireAuth.value = true
+  loginRequired.value = true
+  result.value = null
+  meta.value = null
+  previewOpen.value = false
+  verifyError.value = ''
+  saveError.value = ''
+  return true
 }
 
 function onCodeInput(event) {
@@ -97,7 +119,9 @@ async function submit() {
   busy.value = true
   verifyError.value = ''
   try {
-    const verified = await verifyShareCode(props.token, needCode.value ? code.value : '')
+    const verified = await verifyShareCode(props.token, needCode.value ? code.value : '', {
+      auth: requireAuth.value,
+    })
     if (disposed) return
     now.value = Date.now()
     const deadline = new Date(verified.ticketExpiresAt || '').getTime()
@@ -109,6 +133,7 @@ async function submit() {
     await nextTick()
     resultHeading.value?.focus()
   } catch (e) {
+    if (requestLogin(e)) return
     verifyError.value = e.message
     if (e instanceof ApiError && e.code === 42004) {
       // 锁定状态可能正是这次请求触发的，刷新一下 meta 才能显示锁到几点
@@ -131,10 +156,22 @@ async function reset() {
   codeInput.value?.focus()
 }
 
-function download() {
+async function openFile(preview = false) {
   // Background tabs may suspend timers; check the actual time again on every click.
   now.value = Date.now()
   if (!result.value || ticketExpired.value) return
+  if (requireAuth.value) {
+    try {
+      await me()
+    } catch (e) {
+      if (!requestLogin(e)) saveError.value = e.message
+      return
+    }
+  }
+  if (preview) {
+    previewOpen.value = true
+    return
+  }
   const a = document.createElement('a')
   a.href = result.value.downloadUrl
   a.download = result.value.fileName
@@ -165,6 +202,7 @@ async function saveToDrive() {
     if (disposed) return
     savedMessage.value = `已保存到你的网盘：${saved.relativePath || saved.fileName}`
   } catch (e) {
+    if (requireAuth.value && requestLogin(e)) return
     if (!disposed) saveError.value = e.message || '保存失败'
   } finally {
     if (!disposed) saving.value = false
@@ -175,13 +213,6 @@ onMounted(async () => {
   clockTimer = setInterval(() => {
     now.value = Date.now()
   }, 1000)
-  getPublicConfig()
-    .then((cfg) => {
-      desktop.value = cfg?.desktop === true
-    })
-    .catch(() => {
-      // 拿不到配置不影响提取，只是少一个本机提示
-    })
   await loadMeta()
 })
 
@@ -193,7 +224,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="share-view">
-    <section class="share-card" data-testid="share-view" :aria-busy="loading || busy">
+    <LoginView v-if="loginRequired" skip-workspace @authenticated="loadMeta" />
+    <section v-else class="share-card" data-testid="share-view" :aria-busy="loading || busy">
       <div class="card-brand">
         <span class="brand-dot"></span>
         <strong>file-hub</strong>
@@ -266,7 +298,7 @@ onBeforeUnmount(() => {
               data-testid="share-code-input"
               @input="onCodeInput"
             />
-            <p id="share-code-hint" class="hint">字母不区分大小写，无需登录。</p>
+            <p id="share-code-hint" class="hint">字母不区分大小写。</p>
           </template>
           <p v-else class="hint" data-testid="share-open-hint">公开分享链接，无需提取码。</p>
 
@@ -298,7 +330,7 @@ onBeforeUnmount(() => {
               type="button"
               :disabled="ticketExpired"
               data-testid="share-download"
-              @click="download"
+              @click="openFile()"
             >
               <BaseIcon name="download" :size="15" />
               {{ ticketExpired ? '下载凭证已过期' : downloadRequested ? '再次下载' : '下载' }}
@@ -308,7 +340,7 @@ onBeforeUnmount(() => {
               type="button"
               :disabled="ticketExpired"
               data-testid="share-preview"
-              @click="previewOpen = true"
+              @click="openFile(true)"
             >
               <BaseIcon name="eye" :size="15" />
               预览
@@ -375,7 +407,7 @@ onBeforeUnmount(() => {
       :file="result"
       :direct-url="result.downloadUrl"
       @close="previewOpen = false"
-      @download="download"
+      @download="openFile()"
     />
   </div>
 </template>

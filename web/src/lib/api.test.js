@@ -70,6 +70,15 @@ describe('api request', () => {
     expect(path).toContain('sort=size_desc')
   })
 
+  it('受保护的分享元数据和提取都携带当前会话', async () => {
+    setSession({ token: 'session', user: { id: 1 } })
+    fetchMock.mockResolvedValue(ok({}))
+    await getPublicShareMeta('link', { auth: true })
+    await verifyShareCode('link', 'CODE', { auth: true })
+    for (const [, opts] of fetchMock.mock.calls)
+      expect(opts.headers.get('Authorization')).toBe('Bearer session')
+  })
+
   it('业务错误码转成 ApiError，保留 HTTP 200', async () => {
     fetchMock.mockResolvedValue(response({ code: 10005, msg: '无权访问该文件' }))
 

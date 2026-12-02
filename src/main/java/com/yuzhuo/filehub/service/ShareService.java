@@ -266,6 +266,10 @@ public class ShareService {
      * 返回现有下载地址，Range/断点续传行为与登录下载完全一致。
      */
     public ShareVerifyResponse verify(String token, String rawCode) {
+        return verify(token, rawCode, null);
+    }
+
+    public ShareVerifyResponse verify(String token, String rawCode, String binding) {
         validateToken(token);
         FileShare share = shareMapper.findByToken(token);
         LocalDateTime now = LocalDateTime.now();
@@ -277,8 +281,9 @@ public class ShareService {
         }
 
         AuthorizedShareAccess access = authorizeAndConsume(share, rawCode, now, "文件已失效，无法下载");
+        UserPrincipal owner = UserPrincipal.from(access.owner());
         DownloadTicketResponse ticket = ticketService.issue(
-                share.getFileId(), UserPrincipal.from(access.owner()), share.getId(), access.authVersion());
+                share.getFileId(), owner, share.getId(), access.authVersion(), binding);
         log.info("分享提取成功：share={} file={}", token, share.getFileId());
         return new ShareVerifyResponse(
                 access.file().getFileId(),
@@ -291,6 +296,10 @@ public class ShareService {
 
     /** 一键转存分享文件到当前登录用户网盘（基于内容寻址零拷贝复用） */
     public FileVO saveToMySpace(String token, ShareSaveRequest req, UserPrincipal receiver) {
+        return saveToMySpace(token, req, receiver, null);
+    }
+
+    public FileVO saveToMySpace(String token, ShareSaveRequest req, UserPrincipal receiver, String binding) {
         validateToken(token);
         FileShare share = shareMapper.findByToken(token);
         LocalDateTime now = LocalDateTime.now();
@@ -305,7 +314,7 @@ public class ShareService {
         FileInfo file = null;
         if (req != null && req.ticket() != null && !req.ticket().isBlank()) {
             UserPrincipal resolved = ticketService.resolveForShare(
-                    share.getFileId(), share.getId(), req.ticket());
+                    share.getFileId(), share.getId(), req.ticket(), binding);
             if (resolved != null && resolved.id().equals(share.getOwnerId())) {
                 // 已凭有效分享票据验证过（且票据在 verify 时已计过一次提取次数），避免重复扣减
                 file = fileStorageService.findDoneForShare(share.getFileId());

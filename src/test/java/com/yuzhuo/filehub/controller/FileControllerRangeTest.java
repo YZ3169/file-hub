@@ -1,5 +1,6 @@
 package com.yuzhuo.filehub.controller;
 
+import com.yuzhuo.filehub.config.ShareProperties;
 import com.yuzhuo.filehub.auth.DownloadTicketService;
 import com.yuzhuo.filehub.auth.UserPrincipal;
 import com.yuzhuo.filehub.config.StorageProperties;
@@ -54,7 +55,7 @@ class FileControllerRangeTest {
 
     @BeforeEach
     void setUp() {
-        controller = new FileController(service, storageBackend, new StorageProperties(), ticketService);
+        controller = new FileController(service, storageBackend, new StorageProperties(), new ShareProperties(), ticketService);
         info = new FileInfo();
         info.setFileId(ID);
         info.setFileName("测试.bin");

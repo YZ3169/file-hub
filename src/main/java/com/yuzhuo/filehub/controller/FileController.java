@@ -6,6 +6,7 @@ import com.yuzhuo.filehub.auth.UserPrincipal;
 import com.yuzhuo.filehub.common.BizException;
 import com.yuzhuo.filehub.common.Result;
 import com.yuzhuo.filehub.config.StorageProperties;
+import com.yuzhuo.filehub.config.ShareProperties;
 import com.yuzhuo.filehub.dto.CheckResponse;
 import com.yuzhuo.filehub.dto.DownloadTicketResponse;
 import com.yuzhuo.filehub.dto.FileVO;
@@ -30,6 +31,7 @@ import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -57,6 +59,7 @@ public class FileController {
     private final FileStorageService service;
     private final StorageBackend storageBackend;
     private final StorageProperties props;
+    private final ShareProperties shareProperties;
     private final DownloadTicketService ticketService;
     private AuditService auditService;
     private RagProperties ragProperties;
@@ -90,6 +93,7 @@ public class FileController {
                 "chunkSize", props.getChunkSize(),
                 "backend", storageBackend.backendName(),
                 "desktop", desktop,
+                "shareRequireAuth", shareProperties.isRequireAuth(),
                 "ragEnabled", ragProperties != null && ragProperties.isEnabled(),
                 "ragMaxIndexFileBytes", ragProperties != null ? ragProperties.getMaxIndexFileBytes() : 52428800L,
                 "ragAllowedExtensions", ragProperties != null ? ragProperties.getAllowedExtensions() : List.of()));
@@ -200,12 +204,13 @@ public class FileController {
             @RequestParam(value = "ticket", required = false) String ticket,
             @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader,
             @RequestParam(value = "inline", defaultValue = "false") boolean inline,
+            @CookieValue(name = DownloadTicketService.SHARE_COOKIE, required = false) String binding,
             @AuthenticationPrincipal UserPrincipal user) {
         // 下载接口在 SecurityConfig 里放行，鉴权必须在这里完成：
         // 优先兑换票据（浏览器），否则使用 Bearer Token（脚本/curl）。两者都没有就是 401。
         UserPrincipal accessor = user;
         if (ticket != null && !ticket.isBlank()) {
-            accessor = ticketService.resolve(fileId, ticket);
+            accessor = ticketService.resolve(fileId, ticket, binding);
             if (accessor == null) {
                 throw AuthException.unauthorized("下载票据无效或已过期");
             }
@@ -220,7 +225,7 @@ public class FileController {
     /** 兼容旧签名的重载（供单元测试直接调用） */
     public ResponseEntity<InputStreamResource> download(
             String fileId, String ticket, String rangeHeader, UserPrincipal user) {
-        return download(fileId, ticket, rangeHeader, false, user);
+        return download(fileId, ticket, rangeHeader, false, null, user);
     }
 
     @DeleteMapping("/{fileId}")

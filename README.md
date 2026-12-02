@@ -568,6 +568,26 @@ docker compose --profile s3 up --build
 
 ---
 
+### 本机 Docker 联机部署与轻量 Windows 客户端
+
+在主机把 `.env.online.example` 复制为仓库根目录的 `.env`。模板使用独立的 `file-hub-online` Compose 项目和数据卷。首次部署请分别生成 MySQL root、应用账号、初始管理员、分享提取码 pepper 以及 RAG 内部服务的随机密钥。沿用已有 MySQL 卷时填写该库已有的凭据；修改环境变量不会重置数据库密码。知识库索引和问答使用 `RAG_EMBEDDING_*` 和 `RAG_CHAT_*` 指定的模型服务。主机端执行：
+
+```bash
+docker compose --env-file .env config -q
+docker compose --profile rag up -d --build
+docker compose ps
+```
+
+联机模板将服务绑定到 `127.0.0.1:8081`。新注册账号的默认配额为 500 MiB，同时登录同一账号时仅保留最近一次登录会话。分享页、文件预览和下载都要求有效会话。模板按 Tailscale Funnel 写入的客户端地址限流。更换代理时，请确认新代理覆盖公网请求的同名头，再开启转发头限流。
+
+在主机登录 Tailscale 并启用 Funnel 后，执行 `tailscale funnel --bg 8081`，通过 `tailscale funnel status` 核对公网 HTTPS 地址。在 Windows 的 Git Bash 里用该地址打包：
+
+```bash
+bash scripts/build-client.sh "https://机器名.网络名.ts.net"
+```
+
+分发 `build/client/FileHub-client-<版本>.msi`（双击向导安装，自动创建桌面与开始菜单快捷方式，无需管理员权限）或便携版 `build/client/FileHub-client-win64.zip`。使用者安装或解压后启动 `FileHub.exe` 注册或登录，也可直接用浏览器访问同一地址。客户端使用系统 WebView2 Runtime，缺少运行时的 Windows 可安装微软 Evergreen Runtime。主机关机或断网时，窗口提供「重新连接」。更换服务器后可重新打包，或从托盘修改地址；个人覆盖配置位于 `%LOCALAPPDATA%\FileHubClient\server.url`，优先于随包地址。
+
 ## Windows 桌面版（v7）
 
 给不想装 MySQL/Docker 的人用的单机版：同一个 Spring Boot + Vue 应用，内置 **H2 文件数据库**，
@@ -850,9 +870,11 @@ Windows 下 `-Dfile.encoding=UTF-8` 不能省：不指定时 SnakeYAML / 日志�
 ### 验证
 
 ```bash
-mvn test                      # 153 个单元/集成测试（含 S3 后端、WebDAV 限流、安全头、票据吊销、回收站、配额、审计、H2 桌面数据库）
+mvn test                      # 183 个单元/集成测试（含 RAG 知识库与同步/并发锁/权限隔离、S3 后端、WebDAV 限流、安全头、票据吊销、回收站、配额、审计、H2 桌面数据库）
 cd web && npm run lint && npm run format:check && npm run test:unit && npm run build
-                              # 前端：204 个单元/组件测试（含类型筛选、Markdown/连播预览、目录选择器、拖拽移动、批量操作、免密/限次分享与转存、粘贴上传）+ 生产构建
+                              # 前端：244 个单元/组件测试（含 RAG 知识库工作台与在线编辑、类型筛选、Markdown/连播预览、目录选择器、拖拽移动、批量操作、免密/限次分享与转存、粘贴上传）+ 生产构建
+cd rag-service && PYTHONPATH=. pytest -q
+                              # RAG 伴生服务：50 个单元测试（文档解析/切片去重/混合检索/ACL/同步删除与故障恢复）
 bash scripts/e2e-test.sh      # 单机端到端验收（真传 120MB + v8 预览/目录/Zip/回收站/免密转存/WebDAV/审计）
 bash scripts/e2e-cluster.sh   # 多实例验收（两个 JVM + 共享目录 + Redis）
 bash scripts/bench.sh 1000 4  # 基准测试，输出 markdown 表格
@@ -869,17 +891,18 @@ bash scripts/bench.sh 1000 4  # 基准测试，输出 markdown 表格
 
 ### CI
 
-`.github/workflows/ci.yml` 在每次 push / PR 上跑八个任务：
+`.github/workflows/ci.yml` 在每次 push / PR 上跑九个任务：
 
 1. `mvn test`；
 2. 前端 `npm ci && npm run lint && npm run format:check && npm run test:unit && npm run build`
    （ESLint/Prettier 零容忍，Vitest 全绿，Vue 模板和 Worker 都能过编译）；
-3. `ui-e2e`：起 MySQL 8.0，跑 `web/e2e` 浏览器 Playwright 全流程（含上传、分享、目录树、预览、回收站、审计日志）；
-4. `e2e`：起 MySQL 8.0 跑完整 `scripts/e2e-test.sh`；
-5. `e2e-cluster`：起 MySQL + Redis 7 双实例集群，跑 `scripts/e2e-cluster.sh`；
-6. `s3-minio-e2e`：起 MySQL 8.0 + MinIO 容器，以 `storage.type=s3` 实测分片上传、秒传、在线预览、WebDAV 与删除；
-7. `migration-check`：对干净新库及模拟旧版表结构重复执行两次 `scripts/migrate-v8-features.sql`，验证幂等升级不报错；
-8. `docker-build`：验证多阶段 `Dockerfile` 镜像可完整构建。
+3. `rag-service`：Python 3.11 安装 `rag-service/requirements.txt` 与 `pytest`，运行 `rag-service` 全部单元测试；
+4. `ui-e2e`：起 MySQL 8.0，跑 `web/e2e` 浏览器 Playwright 全流程（含上传、分享、目录树、预览、回收站、审计日志）；
+5. `e2e`：起 MySQL 8.0 跑完整 `scripts/e2e-test.sh`；
+6. `e2e-cluster`：起 MySQL + Redis 7 双实例集群，跑 `scripts/e2e-cluster.sh`；
+7. `s3-minio-e2e`：起 MySQL 8.0 + MinIO 容器，以 `storage.type=s3` 实测分片上传、秒传、在线预览、WebDAV 与删除；
+8. `migration-check`：对干净新库及模拟旧版表结构分别重复执行两次 `scripts/migrate-v8-features.sql` 与 `scripts/migrate-v9-rag.sql`，验证幂等升级不报错；
+9. `docker-build`：验证主服务多阶段 `Dockerfile` 与 `rag-service/Dockerfile` 镜像均可完整构建。
 
 CI 里的 MySQL 口令和 `FILE_HUB_ADMIN_PASSWORD` 都是一次性容器值，不是任何真实环境的口令。
 

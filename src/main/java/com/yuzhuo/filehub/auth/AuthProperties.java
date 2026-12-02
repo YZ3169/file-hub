@@ -16,6 +16,8 @@ public class AuthProperties {
     /** 浏览器下载票据有效期，默认 5 分钟 */
     private int ticketTtlMinutes = 5;
 
+    private boolean singleSession;
+
     /** 是否允许自助注册 */
     private boolean allowRegistration = true;
 

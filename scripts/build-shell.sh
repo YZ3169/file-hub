@@ -17,8 +17,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+CLIENT=false
+if [[ ${1:-} == --client ]]; then
+    CLIENT=true
+    shift
+fi
 IMAGE="${1:-$ROOT/build/desktop/dist/FileHub}"
-if [ ! -f "$IMAGE/FileHub.exe" ]; then
+if ! $CLIENT && [ ! -f "$IMAGE/FileHub.exe" ]; then
     echo "找不到 app-image 启动器：$IMAGE/FileHub.exe" >&2
     exit 1
 fi
@@ -39,8 +44,9 @@ if [ ! -f "$PKG/lib/net462/Microsoft.Web.WebView2.WinForms.dll" ]; then
     rm -rf "$PKG"
     ZIP="$CACHE/webview2.zip"
     cp "$NUPKG" "$ZIP"
+    export FILEHUB_SDK_ZIP="$(cygpath -w "$ZIP")" FILEHUB_SDK_DIR="$(cygpath -w "$PKG")"
     powershell -NoProfile -Command \
-        "Expand-Archive -LiteralPath '$(cygpath -w "$ZIP")' -DestinationPath '$(cygpath -w "$PKG")' -Force"
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($env:FILEHUB_SDK_ZIP, $env:FILEHUB_SDK_DIR)'
 fi
 
 CSC="/c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
@@ -60,9 +66,16 @@ if [ ! -s "$ICON" ]; then
 fi
 
 echo "==> 编译 WebView2 外壳"
+COMPILE_FLAGS="-warnaserror+"
+if $CLIENT; then
+    WORK="$WORK/client"
+    mkdir -p "$WORK" "$IMAGE"
+    COMPILE_FLAGS="$COMPILE_FLAGS -define:ONLINE_CLIENT"
+fi
 RSP="$WORK/shell.rsp"
 cat > "$RSP" <<EOF
 -nologo
+$COMPILE_FLAGS
 -target:winexe
 -platform:x64
 -codepage:65001
@@ -80,12 +93,12 @@ $(cygpath -w "$ROOT/desktop-shell/FileHubShell.cs")
 EOF
 "$CSC" "@$(cygpath -w "$RSP")"
 
-echo "==> 替换 app-image 启动器"
-if [ ! -f "$IMAGE/FileHubBackend.exe" ]; then
-    mv "$IMAGE/FileHub.exe" "$IMAGE/FileHubBackend.exe"
+if ! $CLIENT; then
+    if [ ! -f "$IMAGE/FileHubBackend.exe" ]; then
+        mv "$IMAGE/FileHub.exe" "$IMAGE/FileHubBackend.exe"
+    fi
+    cp "$IMAGE/app/FileHub.cfg" "$IMAGE/app/FileHubBackend.cfg"
 fi
-# 后端启动器按自己的文件名找 cfg；app/FileHub.cfg 保留一份给 jpackage 校验安装包结构
-cp "$IMAGE/app/FileHub.cfg" "$IMAGE/app/FileHubBackend.cfg"
 cp "$WORK/FileHubShell.exe" "$IMAGE/FileHub.exe"
 cp "$ROOT/desktop-shell/FileHubShell.exe.config" "$IMAGE/FileHub.exe.config"
 cp "$PKG/lib/net462/Microsoft.Web.WebView2.Core.dll" "$IMAGE/"
@@ -93,4 +106,4 @@ cp "$PKG/lib/net462/Microsoft.Web.WebView2.WinForms.dll" "$IMAGE/"
 cp "$PKG/runtimes/win-x64/native/WebView2Loader.dll" "$IMAGE/"
 
 echo "    外壳：$IMAGE/FileHub.exe"
-echo "    后端：$IMAGE/FileHubBackend.exe"
+if ! $CLIENT; then echo "    后端：$IMAGE/FileHubBackend.exe"; fi

@@ -41,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mockStatic;
@@ -186,7 +187,7 @@ class ShareServiceTest {
         when(fileStorageService.findDoneForShare("f1")).thenReturn(file("f1", 1L, FileInfo.STATUS_DONE));
         when(userMapper.selectById(1L)).thenReturn(activeUser(1L));
         when(shareMapper.incrementDownload(eq(share.getId()), eq(0), any())).thenReturn(1);
-        when(ticketService.issue(eq("f1"), any(), eq(10L), eq(0))).thenReturn(
+        when(ticketService.issue(eq("f1"), any(), eq(10L), eq(0), isNull())).thenReturn(
                 new DownloadTicketResponse("t", LocalDateTime.now().plusMinutes(5),
                         "/api/file/f1/download?ticket=t"));
 
@@ -196,7 +197,7 @@ class ShareServiceTest {
         assertEquals("测试.bin", resp.fileName());
         assertEquals("/api/file/f1/download?ticket=t", resp.downloadUrl());
         verify(ticketService).issue(eq("f1"),
-                argThat(p -> p.id() == 1L && !p.isAdmin()), eq(10L), eq(0));
+                argThat(p -> p.id() == 1L && !p.isAdmin()), eq(10L), eq(0), isNull());
     }
 
     @Test
@@ -218,7 +219,7 @@ class ShareServiceTest {
         when(shareMapper.findByToken(created.token())).thenReturn(saved);
         when(userMapper.selectById(1L)).thenReturn(activeUser(1L));
         when(shareMapper.incrementDownload(eq(10L), eq(0), any())).thenReturn(1);
-        when(ticketService.issue(eq("f1"), any(), eq(10L), eq(0))).thenReturn(
+        when(ticketService.issue(eq("f1"), any(), eq(10L), eq(0), isNull())).thenReturn(
                 new DownloadTicketResponse("t", LocalDateTime.now().plusMinutes(5),
                         "/api/file/f1/download?ticket=t"));
 
@@ -239,7 +240,7 @@ class ShareServiceTest {
         BizException e = assertThrows(BizException.class, () -> service.verify(TOKEN, "ZZZZ"));
         assertEquals(42003, e.getCode());
         assertTrue(e.getMessage().contains("9"));
-        verify(ticketService, never()).issue(anyString(), any(), any(), anyInt());
+        verify(ticketService, never()).issue(anyString(), any(), any(), anyInt(), any());
     }
 
     @Test
@@ -314,7 +315,7 @@ class ShareServiceTest {
 
         BizException e = assertThrows(BizException.class, () -> service.verify(TOKEN, "ABCD"));
         assertEquals(42002, e.getCode());
-        verify(ticketService, never()).issue(anyString(), any(), any(), anyInt());
+        verify(ticketService, never()).issue(anyString(), any(), any(), anyInt(), any());
     }
 
     @Test
@@ -332,7 +333,7 @@ class ShareServiceTest {
         when(shareMapper.incrementDownload(eq(share.getId()), eq(0), any())).thenAnswer(inv ->
                 expiresAt.isAfter(inv.getArgument(2, LocalDateTime.class)) ? 1 : 0);
         lenient().when(shareMapper.selectById(share.getId())).thenReturn(share);
-        lenient().when(ticketService.issue(eq("f1"), any(), eq(10L), eq(0))).thenReturn(
+        lenient().when(ticketService.issue(eq("f1"), any(), eq(10L), eq(0), isNull())).thenReturn(
                 new DownloadTicketResponse("t", expiresAt.plusMinutes(5), "/download?ticket=t"));
 
         try (MockedStatic<LocalDateTime> clock = mockStatic(LocalDateTime.class, CALLS_REAL_METHODS)) {
@@ -341,7 +342,7 @@ class ShareServiceTest {
             BizException e = assertThrows(BizException.class, () -> service.verify(TOKEN, "ABCD"));
             assertEquals(42002, e.getCode());
         }
-        verify(ticketService, never()).issue(anyString(), any(), any(), anyInt());
+        verify(ticketService, never()).issue(anyString(), any(), any(), anyInt(), any());
     }
 
     @Test
@@ -480,7 +481,7 @@ class ShareServiceTest {
         FileVO copyVo = new FileVO("copy-2", "测试.bin", "", 1024L, "h", 1, LocalDateTime.now());
 
         when(shareMapper.findByToken(TOKEN)).thenReturn(share);
-        when(ticketService.resolveForShare("f1", 10L, "valid-tk")).thenReturn(user);
+        when(ticketService.resolveForShare("f1", 10L, "valid-tk", null)).thenReturn(user);
         when(fileStorageService.findDoneForShare("f1")).thenReturn(file);
         when(fileStorageService.createSharedCopy(file, receiver)).thenReturn(copyVo);
 

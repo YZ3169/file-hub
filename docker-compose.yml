@@ -56,6 +56,9 @@ services:
       MYSQL_USER: filehub
       MYSQL_PWD: ${MYSQL_APP_PASSWORD}
       FILE_HUB_ROOT: /data
+      FILE_HUB_AUTH_SINGLE_SESSION: ${FILE_HUB_AUTH_SINGLE_SESSION:-false}
+      FILE_HUB_SHARE_REQUIRE_AUTH: ${FILE_HUB_SHARE_REQUIRE_AUTH:-false}
+      FILE_HUB_TRUST_FORWARDED_HEADERS: ${FILE_HUB_TRUST_FORWARDED_HEADERS:-false}
       FILE_HUB_ADMIN_USER: ${FILE_HUB_ADMIN_USER:-admin}
       FILE_HUB_ADMIN_PASSWORD: ${FILE_HUB_ADMIN_PASSWORD:-}
       FILE_HUB_DOCS_PUBLIC: ${FILE_HUB_DOCS_PUBLIC:-false}
@@ -79,7 +82,7 @@ services:
       SERVER_PORT: 8081
       TZ: Asia/Shanghai
     ports:
-      - "${FILE_HUB_PORT:-8081}:8081"
+      - "${FILE_HUB_BIND_HOST:-0.0.0.0}:${FILE_HUB_PORT:-8081}:8081"
     volumes:
       - file-data:/data
     healthcheck:

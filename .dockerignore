@@ -17,3 +17,6 @@ scripts
 Dockerfile
 .dockerignore
 README.md
+
+.env
+.env.online

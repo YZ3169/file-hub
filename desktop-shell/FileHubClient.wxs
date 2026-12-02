@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+      Id="*"
+      Name="FileHub 联机版"
+      Language="2052"
+      Codepage="936"
+      Version="$(var.AppVersion)"
+      Manufacturer="file-hub"
+      UpgradeCode="c8e4a2b7-91f3-4d62-a5c0-3e7f1b8d4a29">
+
+    <Package
+        InstallerVersion="500"
+        Compressed="yes"
+        InstallScope="perUser"
+        Platform="x64"
+        SummaryCodepage="936"
+        Description="FileHub 联机版客户端安装程序"
+        Comments="FileHub 轻量联机版客户端（无需本地后端）" />
+
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="已安装更高版本的 [ProductName]，无需重复安装。" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPCOMMENTS" Value="FileHub 联机版轻量桌面客户端" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="立即启动 FileHub 联机版" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#FileHubExe]" />
+
+    <CustomAction
+        Id="LaunchApplication"
+        BinaryKey="WixCA"
+        DllEntry="WixShellExec"
+        Impersonate="yes" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLFOLDER" Name="FileHubClient" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="FileHub" />
+      </Directory>
+      <Directory Id="DesktopFolder" Name="Desktop" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="ClientFiles" Guid="5d3e7a91-4b2c-4f18-8c61-9a2d5e7f3b14" Win64="yes">
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\FileHub\Client"
+            Name="Installed"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+        <File Id="FileHubExe" Source="$(var.SourceDir)\FileHub.exe" />
+        <File Id="FileHubExeConfig" Source="$(var.SourceDir)\FileHub.exe.config" />
+        <File Id="ServerUrl" Source="$(var.SourceDir)\server.url" />
+        <File Id="WebView2Core" Source="$(var.SourceDir)\Microsoft.Web.WebView2.Core.dll" />
+        <File Id="WebView2WinForms" Source="$(var.SourceDir)\Microsoft.Web.WebView2.WinForms.dll" />
+        <File Id="WebView2Loader" Source="$(var.SourceDir)\WebView2Loader.dll" />
+        <RemoveFolder Id="CleanInstallFolder" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="9a1b4c62-7e3d-4a5f-b820-6c4e1d9a7f35" Win64="yes">
+        <Shortcut
+            Id="ApplicationStartMenuShortcut"
+            Name="FileHub 联机版"
+            Description="打开 FileHub 联机版"
+            Target="[#FileHubExe]"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon.ico" />
+        <RemoveFolder Id="CleanStartMenuFolder" On="uninstall" />
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\FileHub\Client"
+            Name="StartMenuShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="3f8c2d19-6a4e-4b71-9d52-1e8b4c6f2a90" Win64="yes">
+        <Shortcut
+            Id="ApplicationDesktopShortcut"
+            Name="FileHub 联机版"
+            Description="打开 FileHub 联机版"
+            Target="[#FileHubExe]"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon.ico" />
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\FileHub\Client"
+            Name="DesktopShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="FileHub 联机版" Level="1">
+      <ComponentRef Id="ClientFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+
+    <UI Id="FileHubClientUI">
+      <UIRef Id="WixUI_InstallDir" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="2">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">1</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication">
+        WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed
+      </Publish>
+    </UI>
+  </Product>
+</Wix>
