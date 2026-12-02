@@ -1,23 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="tile" x1="12" y1="3" x2="50" y2="62" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#28344F"/>
-      <stop offset=".52" stop-color="#172137"/>
-      <stop offset="1" stop-color="#0C1324"/>
-    </linearGradient>
-    <linearGradient id="edge" x1="14" y1="2" x2="48" y2="62" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#A9BBE5" stop-opacity=".42"/>
-      <stop offset=".5" stop-color="#8197C5" stop-opacity=".12"/>
-      <stop offset="1" stop-color="#5E74A4" stop-opacity=".24"/>
-    </linearGradient>
-    <linearGradient id="silver" x1="24" y1="15" x2="40" y2="49" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFFFFF"/>
-      <stop offset=".55" stop-color="#ECF1FF"/>
-      <stop offset="1" stop-color="#B4C4E6"/>
-    </linearGradient>
-  </defs>
-  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#tile)"/>
-  <rect x="2.5" y="2.5" width="59" height="59" rx="15.5" stroke="url(#edge)"/>
-  <path d="m21 27 11-11 11 11M32 17v21" stroke="url(#silver)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M16 34v9a5 5 0 0 0 5 5h22a5 5 0 0 0 5-5v-9" stroke="url(#silver)" stroke-width="5" stroke-linecap="round"/>
+<svg width="192" height="192" viewBox="0 0 192 192" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="192" height="192" rx="36" fill="#F8F7F0"/>
+  <path d="M95.5 17.2C87.2999 42.4 67.1 71.4 40.2 95.4C59.2 94.6 71.1999 101.4 76.6999 114.6L83.0999 131C91.2999 128.8 100.7 128.8 108.9 131L115.3 114.6C120.8 101.4 132.8 94.6 151.8 95.4C124.9 71.4 104.7 42.4 96.5 17.2L97.6399 79.9C101.96 80.68 105.1 84.34 105.1 88.7C105.1 93.78 101.02 97.76 96 97.76C90.9799 97.76 86.9 93.78 86.9 88.7C86.9 84.34 90.04 80.68 94.36 79.9L95.5 17.2Z" fill="#204A41"/>
+  <path d="M36.8 130.8H39.9001C41.4001 143.3 44.4 150.5 56.1 150.5H135.9C147.6 150.5 150.6 143.3 152.1 130.8H155.2V151.5C155.2 157.4 151.1 161.2 144.8 161.2H47.2001C40.9001 161.2 36.8 157.4 36.8 151.5V130.8Z" fill="#204A41"/>
 </svg>

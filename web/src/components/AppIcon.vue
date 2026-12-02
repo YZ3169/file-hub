@@ -7,7 +7,7 @@ defineProps({
 <template>
   <img
     class="app-icon"
-    src="/favicon.svg"
+    src="/favicon.svg?v=2c400972a3"
     :width="size"
     :height="size"
     alt=""
