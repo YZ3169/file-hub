@@ -21,6 +21,10 @@ x-app: &app
     MYSQL_USER: filehub
     MYSQL_PWD: ${MYSQL_APP_PASSWORD}
     FILE_HUB_ROOT: /data
+    SPRING_WEB_RESOURCES_STATIC_LOCATIONS: classpath:/META-INF/resources/,classpath:/resources/,classpath:/static/,classpath:/public/,file:/opt/filehub-public/
+    FILE_HUB_AUTH_SINGLE_SESSION: ${FILE_HUB_AUTH_SINGLE_SESSION:-false}
+    FILE_HUB_SHARE_REQUIRE_AUTH: ${FILE_HUB_SHARE_REQUIRE_AUTH:-false}
+    FILE_HUB_TRUST_FORWARDED_HEADERS: ${FILE_HUB_TRUST_FORWARDED_HEADERS:-false}
     FILE_HUB_CLUSTER_ENABLED: "true"
     FILE_HUB_REDIS_ADDRESS: redis://redis:6379
     FILE_HUB_ADMIN_USER: ${FILE_HUB_ADMIN_USER:-admin}
@@ -46,6 +50,7 @@ x-app: &app
     TZ: Asia/Shanghai
   volumes:
     - file-data:/data
+    - ./build/client/public:/opt/filehub-public/downloads:ro
   healthcheck:
     test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8081/actuator/health || exit 1"]
     interval: 10s

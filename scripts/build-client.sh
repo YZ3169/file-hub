@@ -16,6 +16,25 @@ URL=$(powershell -NoProfile -NonInteractive -Command '
 ') || { echo '请输入 HTTP(S) 服务根地址。' >&2; exit 2; }
 OUT="$ROOT/build/client"
 IMAGE="$OUT/FileHub"
+PUBLIC="$OUT/public"
+publish_client() {
+    # Only finished release files belong in the directory mounted by Compose.
+    mkdir -p "$PUBLIC"
+    local stage
+    stage="$(mktemp -d "$OUT/publish.XXXXXX")"
+    cp "$OUT/FileHub-client-win64.zip" "$stage/FileHub-client-win64.zip"
+    if [[ -n "${1:-}" ]]; then
+        cp "$1" "$stage/FileHub-client.msi"
+        (cd "$stage" && sha256sum FileHub-client.msi FileHub-client-win64.zip > SHA256SUMS)
+        mv -f "$stage/FileHub-client.msi" "$PUBLIC/FileHub-client.msi"
+    else
+        (cd "$stage" && sha256sum FileHub-client-win64.zip > SHA256SUMS)
+        rm -f "$PUBLIC/FileHub-client.msi"
+    fi
+    mv -f "$stage/FileHub-client-win64.zip" "$PUBLIC/FileHub-client-win64.zip"
+    mv -f "$stage/SHA256SUMS" "$PUBLIC/SHA256SUMS"
+    rmdir "$stage"
+}
 bash "$ROOT/scripts/build-shell.sh" --client "$IMAGE"
 printf '%s\n' "${URL%$'\r'}" > "$IMAGE/server.url"
 export FILEHUB_PACKAGE_DIR="$(cygpath -w "$IMAGE")"
@@ -49,6 +68,7 @@ if [ -z "$WIX_BIN" ]; then
 fi
 
 if [ -z "$WIX_BIN" ]; then
+    publish_client
     echo "未找到 WiX Toolset 3.x，跳过 MSI 安装包（便携 ZIP 仍可直接使用）。" >&2
     exit 0
 fi
@@ -74,10 +94,12 @@ echo "==> 生成联机客户端 MSI 安装包（v$APP_VERSION）"
     -out "$(cygpath -w "$MSI_WORK/FileHubClient.wixobj")" \
     "$(cygpath -w "$ROOT/desktop-shell/FileHubClient.wxs")"
 
-"$WIX_BIN/light.exe" -nologo -sice:ICE91 \
+"$WIX_BIN/light.exe" -nologo -spdb -sice:ICE91 -sice:ICE64 \
     -ext WixUIExtension -ext WixUtilExtension \
+    -loc "$(cygpath -w "$ROOT/desktop-shell/FileHubClient.wxl")" \
     -cultures:zh-CN \
     -out "$(cygpath -w "$MSI_FILE")" \
     "$(cygpath -w "$MSI_WORK/FileHubClient.wixobj")"
 
+publish_client "$MSI_FILE"
 ls -lh "$MSI_FILE"

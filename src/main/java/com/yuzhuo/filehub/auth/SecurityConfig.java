@@ -29,6 +29,21 @@ import java.util.List;
 @RequiredArgsConstructor
 public class SecurityConfig {
 
+    private static final String DEFAULT_CSP = "default-src 'self'; "
+            + "script-src 'self' 'unsafe-inline'; "
+            + "style-src 'self' 'unsafe-inline'; "
+            + "img-src 'self' data: blob:; "
+            + "media-src 'self' blob:; "
+            + "worker-src 'self' blob:; "
+            + "frame-src 'self'; "
+            + "object-src 'none'; "
+            + "base-uri 'self'; "
+            + "form-action 'self'; "
+            + "frame-ancestors 'self'";
+
+    private static final String DOWNLOAD_PAGE_CSP =
+            DEFAULT_CSP + "; connect-src 'self' https://api.github.com";
+
     private final BearerTokenFilter bearerTokenFilter;
 
     private final SecurityJsonWriter jsonWriter;
@@ -101,22 +116,22 @@ public class SecurityConfig {
                         .frameOptions(frame -> frame.sameOrigin())
                         .referrerPolicy(ref -> ref.policy(
                                 ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
-                        .contentSecurityPolicy(csp -> csp.policyDirectives(
-                                "default-src 'self'; "
-                                        + "script-src 'self' 'unsafe-inline'; "
-                                        + "style-src 'self' 'unsafe-inline'; "
-                                        + "img-src 'self' data: blob:; "
-                                        + "media-src 'self' blob:; "
-                                        + "worker-src 'self' blob:; "
-                                        + "frame-src 'self'; "
-                                        + "object-src 'none'; "
-                                        + "base-uri 'self'; "
-                                        + "form-action 'self'; "
-                                        + "frame-ancestors 'self'")))
+                        .addHeaderWriter((request, response) -> {
+                            if (!response.containsHeader("Content-Security-Policy")) {
+                                String uri = request.getRequestURI();
+                                String ctx = request.getContextPath();
+                                String path = ctx != null && !ctx.isEmpty() && uri.startsWith(ctx)
+                                        ? uri.substring(ctx.length())
+                                        : uri;
+                                response.setHeader("Content-Security-Policy",
+                                        "/download.html".equals(path) ? DOWNLOAD_PAGE_CSP : DEFAULT_CSP);
+                            }
+                        }))
                 .authorizeHttpRequests(auth -> {
                     auth.dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll();
                     auth.requestMatchers("/", "/index.html", "/assets/**", "/favicon.svg",
-                            "/classic.html", "/download.html", "/error").permitAll();
+                            "/app-icon.png", "/classic.html", "/download.html", "/downloads/**",
+                            "/error").permitAll();
                     if (authProperties.isDocsPublic()) {
                         auth.requestMatchers("/swagger-ui.html", "/swagger-ui/**",
                                 "/v3/api-docs/**").permitAll();

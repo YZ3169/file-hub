@@ -27,7 +27,8 @@
     <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
     <Property Id="ARPCOMMENTS" Value="FileHub 联机版轻量桌面客户端" />
-    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLPARENT" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="立即启动 FileHub 联机版" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
     <Property Id="WixShellExecTarget" Value="[#FileHubExe]" />
@@ -40,7 +41,9 @@
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
-        <Directory Id="INSTALLFOLDER" Name="FileHubClient" />
+        <Directory Id="INSTALLPARENT" Name=".">
+          <Directory Id="INSTALLFOLDER" Name="FileHubClient" />
+        </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
         <Directory Id="ApplicationProgramsFolder" Name="FileHub" />

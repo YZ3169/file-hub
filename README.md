@@ -2,7 +2,7 @@
 
 自研存储语义的大文件传输、网盘工作台与私有 RAG 知识库服务。
 
-**[下载 Windows 桌面版](https://github.com/YZ3169/file-hub/releases/latest)** · [历史版本](https://github.com/YZ3169/file-hub/releases) · [设计取舍与面试追问](docs/DESIGN.md)
+**[下载 Windows 单机版](https://github.com/YZ3169/file-hub/releases/latest)** · [联机版部署与下载](#online-client) · [历史版本](https://github.com/YZ3169/file-hub/releases) · [设计取舍与面试追问](docs/DESIGN.md)
 
 不同于简单封装 OSS SDK，`file-hub` 自己实现了内容寻址、分片状态机、原子流式合并、坏片自愈与并发去重，并通过无 `File`/`Path` 耦合的 `StorageBackend` 接口可插拔切换本地磁盘或 S3 / MinIO / OSS。前端 Vue 3 工作台构建后直接打进 Spring Boot JAR（`src/main/resources/static/`），**单进程即可交付完整服务**；同时提供内置 H2 的 **Windows 单机桌面版** 与约 884 KB 的 **轻量联机版客户端**。
 
@@ -69,6 +69,8 @@ WIX_BIN=D:/Tools/wix314 bash scripts/package-desktop.sh
 
 ### 2. Docker 部署与本机联机（含轻量 Windows 客户端）
 
+<a id="online-client"></a>
+
 #### 2.1 本机 Docker 联机服务端 + 轻量客户端（推荐个人/小团队互通）
 
 一台电脑（或云服务器）跑 Docker 集中存储所有数据，其他人安装约 **884 KB** 的轻量联机版 `FileHub.exe`（不含本地后端与 Java）双击即连。
@@ -90,8 +92,10 @@ WIX_BIN=D:/Tools/wix314 bash scripts/package-desktop.sh
    bash scripts/build-client.sh "https://机器名.网络名.ts.net"
    ```
    产物在 `build/client/`：
-   - `FileHub-client-1.1.1.msi`（约 884 KB，中文向导安装，自动建桌面/开始菜单快捷方式，无需管理员权限）
+   - `FileHub-client-1.1.1.msi`（约 884 KB，中文向导安装，选择上级目录时自动建 `FileHubClient` 子目录，自动建桌面/开始菜单快捷方式，无需管理员权限）
    - `FileHub-client-win64.zip`（约 288 KB，便携免安装版）
+
+   打包成功后，`build/client/public/` 会同步生成安装包与 `SHA256SUMS`，Compose 通过只读挂载提供 `/downloads/*`，Docker 下载页 `/download.html` 会自动显示「联机版 · 连接本站」及文件大小与 SHA-256 校验值；缺少 WiX 时仅提供 ZIP。单机版入口仍指向 GitHub Releases。
 
    分发后对方双击安装即可直接注册/登录，也可用任意浏览器直接访问同一 HTTPS 地址。主机离线时窗口提供「重新连接」；后续更换服务器可重新打包或通过托盘「修改服务器地址…」覆盖（保存在 `%LOCALAPPDATA%\FileHubClient\server.url`）。
 

@@ -170,7 +170,7 @@ onBeforeUnmount(() => {
           GitHub <span class="ext">↗</span>
         </a>
         <a class="btn btn-ghost btn-sm" href="/download.html" target="_blank" rel="noreferrer">
-          <BaseIcon name="download" :size="14" /> 下载桌面版
+          <BaseIcon name="download" :size="14" /> 下载客户端
         </a>
         <button
           class="icon-btn"

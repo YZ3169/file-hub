@@ -5,6 +5,7 @@ import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -18,11 +19,11 @@ public class OpenApiConfig {
     public static final String BEARER = "bearerToken";
 
     @Bean
-    public OpenAPI fileHubOpenAPI() {
+    public OpenAPI fileHubOpenAPI(@Value("${info.app.version:1.1.1}") String appVersion) {
         return new OpenAPI()
                 .info(new Info()
                         .title("file-hub API")
-                        .version("1.0.0")
+                        .version(appVersion)
                         .description("分片上传 / 秒传 / 断点续传 / 完整性校验 / 管理员扫描修复"))
                 .components(new Components().addSecuritySchemes(BEARER,
                         new SecurityScheme()

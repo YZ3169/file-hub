@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="zh-CN" xmlns="http://schemas.microsoft.com/wix/2006/localization" Codepage="936">
+  <String Id="InstallDirDlgFolderLabel">安装到（自动创建 FileHubClient 子文件夹）：</String>
+  <String Id="InstallDirDlgDescription">选择 FileHub 联机版的上级文件夹，安装程序会自动在其中创建 FileHubClient 子文件夹。例如选择 D:\ 将安装到 D:\FileHubClient。</String>
+  <String Id="BrowseDlgDescription">选择 FileHub 联机版的上级文件夹，安装程序会自动在其中创建 FileHubClient 子文件夹。</String>
+</WixLocalization>

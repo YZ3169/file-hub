@@ -12,7 +12,8 @@ RUN mvn -B -q package -DskipTests
 # ---- 运行阶段 ----
 FROM eclipse-temurin:17-jre-alpine
 RUN addgroup -S filehub && adduser -S -G filehub -h /app filehub \
-    && mkdir -p /data && chown -R filehub:filehub /data /app
+    && mkdir -p /data /opt/filehub-public/downloads \
+    && chown -R filehub:filehub /data /app /opt/filehub-public
 WORKDIR /app
 COPY --from=build /workspace/target/file-hub-*.jar /app/app.jar
 

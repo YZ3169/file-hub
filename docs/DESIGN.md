@@ -152,6 +152,7 @@ KEY idx_share_expires (expires_at)
 ### 桌面版与联机客户端隔离经验
 - Windows 桌面单机版将数据目录固定为 `%LOCALAPPDATA%\FileHubData`，与 MSI 安装目录 `%LOCALAPPDATA%\FileHub` 分离（早期版本同名导致卸载误删用户文件，已在 v1.0.0 冒烟阶段修复）。
 - 轻量联机版客户端（`FileHubShell.cs` + `ONLINE_CLIENT` 编译宏）使用独立数据目录 `%LOCALAPPDATA%\FileHubClient`、独立单实例互斥量与独立 MSI `UpgradeCode`，禁用远程网页 `WebMessage` 本地目录桥接，与单机桌面版完全互不干扰。
+- `scripts/build-client.sh` 生成的联机版安装包与 `SHA256SUMS` 汇总在 `build/client/public/`，Compose 只读挂载到 `/opt/filehub-public/downloads`，由 `/download.html` 探测 `/downloads/*` 自动展示对应入口与校验值；若重新打包新地址，外壳会比较随包 `server.url` 与本机覆盖配置的修改时间，使新包生效。
 
 ---
 
@@ -159,7 +160,7 @@ KEY idx_share_expires (expires_at)
 
 - **老浏览器哈希回退**：整文件 SHA-256 在 Web Worker 运行；不支持 Worker 时会回退主线程。刷新页面后浏览器无法保留原 `File` 对象，需重新选择原文件/原文件夹并重新核对 SHA-256 后按服务端磁盘分片续传（持久化摘要仅关联断点记录，不直接用于秒传）。
 - **多实例共享存储与 Redis 单点**：多实例 `local` 模式要求共享盘支持原子 rename 与 mtime 一致；`s3` 模式下成品直写对象存储但分片暂存仍需本地/共享临时盘；Redis 目前为单点未配 Sentinel/Cluster，故障时 fail-closed 明确报错。
-- **Token 存 `localStorage`**：配合全站 CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与 SVG sandbox 降低风险；更高敏场景建议改为 `HttpOnly Cookie + CSRF`。
+- **Token 存 `localStorage`**：配合全站 CSP（`default-src 'self'` 仅在 `/download.html` 放开 `connect-src 'self' https://api.github.com` 拉取公开 Release 元数据）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与 SVG `sandbox` 降低风险；更高敏场景建议改为 `HttpOnly Cookie + CSRF`。
 - **认证与限流范围**：尚无邮箱验证、找回密码、OAuth/2FA；限流为固定窗口而非滑动窗口/令牌桶。
 - **历史数据可见性**：`owner_id IS NULL` 的历史文件仅 ADMIN 可见，属迁移兼容策略；团队协作通过「分享 + 转存」或「团队知识库」实现。
 - **多段 Range 与全文索引限制**：多段 Range 上限 8 段 / 64MB 且统一 `application/octet-stream`；MySQL ngram 对单字关键词回退 `LIKE`，`MATCH OR LIKE` 在极泛关键词下优化器可能不走全文索引。

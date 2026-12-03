@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="下载 FileHub Windows 桌面版。分片上传、断点续传与文件分享，内置运行环境，安装即可使用。"
+      content="下载 FileHub Windows 客户端，连接服务器共享账号和文件，或在自己的电脑上运行单机版。"
     />
     <meta name="referrer" content="no-referrer" />
     <title>下载 FileHub · 让文件传输更从容</title>
@@ -237,6 +237,12 @@
         grid-template-columns: 1fr 1fr;
         gap: 20px;
       }
+      #online-packages {
+        margin-bottom: 44px;
+      }
+      .packages.online-grid {
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      }
       .package {
         padding: 28px;
         border: 1px solid var(--line);
@@ -452,7 +458,8 @@
         .section-heading {
           align-items: start;
         }
-        .packages {
+        .packages,
+        .packages.online-grid {
           grid-template-columns: 1fr;
         }
         .package {
@@ -544,7 +551,7 @@
             <div class="eyebrow">FileHub for Windows</div>
             <h1>把文件安稳存好，<span>让传输从容继续。</span></h1>
             <p class="hero-copy">
-              你的文件传输工作台。大文件分片上传，断开后接着传；文件存放在自己的电脑里，随时查找、下载与管理。
+              大文件分片上传，断开后接着传。用联机版在不同电脑上访问同一账号的文件，或用单机版把文件保存在自己的电脑上。
             </p>
             <div class="hero-points">
               <span>断点续传</span><span>完整性校验</span><span>开源可查看</span>
@@ -564,10 +571,75 @@
             <p class="preview-note">功能示意 · 实际传输状态以工作台为准</p>
           </div>
         </section>
+        <section id="online-packages" aria-labelledby="online-title" hidden>
+          <div class="section-heading">
+            <div>
+              <h2 id="online-title">联机版 · 连接本站</h2>
+              <p>Windows 10 / 11 · 64 位（x64）· 已预置本站服务器地址</p>
+            </div>
+            <div class="release"><strong>轻量客户端</strong><span>连接当前服务器</span></div>
+          </div>
+          <div class="packages online-grid">
+            <article id="online-msi-card" class="package recommended" hidden>
+              <div class="package-top">
+                <span class="package-icon"
+                  ><svg aria-hidden="true"><use href="#download" /></svg></span
+                ><span class="badge">日常使用推荐</span>
+              </div>
+              <h3>联机安装版</h3>
+              <p>跟随安装向导完成设置，从开始菜单或桌面打开。</p>
+              <ul>
+                <li>按当前用户安装，无需管理员权限</li>
+                <li>自动创建 FileHubClient 程序文件夹</li>
+                <li>已预置本站地址，可在托盘切换服务器</li>
+              </ul>
+              <a
+                id="online-msi-link"
+                class="download"
+                href="./downloads/FileHub-client.msi"
+                download
+                ><svg aria-hidden="true"><use href="#download" /></svg
+                ><span>下载联机版 MSI</span></a
+              >
+              <div id="online-msi-meta" class="asset-meta">FileHub-client.msi</div>
+              <details id="online-msi-checksum" class="checksum" hidden>
+                <summary>查看 SHA-256 校验值</summary>
+                <code id="online-msi-digest"></code>
+              </details>
+            </article>
+            <article id="online-zip-card" class="package" hidden>
+              <div class="package-top">
+                <span class="package-icon"
+                  ><svg aria-hidden="true"><use href="#box" /></svg></span
+                ><span class="badge">解压即可启动</span>
+              </div>
+              <h3>联机免安装版</h3>
+              <p>解压完整文件夹，双击 FileHub.exe 即可注册或登录。</p>
+              <ul>
+                <li>无需运行安装向导</li>
+                <li>约 288 KB，无需本地 Java 环境</li>
+                <li>已预置本站地址，支持多电脑同步访问</li>
+              </ul>
+              <a
+                id="online-zip-link"
+                class="download"
+                href="./downloads/FileHub-client-win64.zip"
+                download
+                ><svg aria-hidden="true"><use href="#download" /></svg
+                ><span>下载联机版 ZIP</span></a
+              >
+              <div id="online-zip-meta" class="asset-meta">FileHub-client-win64.zip</div>
+              <details id="online-zip-checksum" class="checksum" hidden>
+                <summary>查看 SHA-256 校验值</summary>
+                <code id="online-zip-digest"></code>
+              </details>
+            </article>
+          </div>
+        </section>
         <section aria-labelledby="packages-title">
           <div class="section-heading">
             <div>
-              <h2 id="packages-title">选择你的下载方式</h2>
+              <h2 id="packages-title">单机版 · 数据保存在本机</h2>
               <p>Windows 10 / 11 · 64 位（x64）</p>
             </div>
             <div class="release">
@@ -656,7 +728,7 @@
         </section>
         <section class="setup" aria-label="安装与首次使用">
           <div>
-            <h3>安装更简单</h3>
+            <h3>单机版安装</h3>
             <p>
               内置 Java 运行环境与数据库，无需另外安装 Java、MySQL 或 Docker。安装版选择
               <code>D:\</code> 时，会自动安装到 <code>D:\FileHub</code>。
@@ -690,13 +762,13 @@
                 target="_blank"
                 rel="noopener noreferrer"
                 >Microsoft 官方页面</a
-              >安装。安装包内置 Java 环境，但不包含 WebView2 Runtime。
+              >安装。单机版内置 Java 环境，联机版使用服务器上的后端。
             </p>
           </details>
           <details>
             <summary>下载失败，或无法读取最新版本？</summary>
             <p>
-              页面直接从 GitHub 获取版本与安装包。网络不通、GitHub
+              联机版从当前 FileHub 服务器下载。单机版从 GitHub 获取版本与安装包。网络不通、GitHub
               限流或发行版暂未提供安装包时，可以使用上方 GitHub 入口查看
               Assets，或稍后重新获取。Source code 压缩包是项目源码，不是可直接运行的桌面版。
             </p>
@@ -704,8 +776,8 @@
           <details>
             <summary>Windows 提示“未知发布者”怎么办？</summary>
             <p>
-              当前桌面安装包未做代码签名，Windows 可能显示发布者提示。请确认文件来自本项目 GitHub
-              Releases，并核对页面提供的 SHA-256 校验值；无法确认来源时不要运行。校验值可用
+              当前桌面安装包未做代码签名，Windows 可能显示发布者提示。请确认联机版来自你使用的 FileHub
+              服务器，单机版来自项目 GitHub Releases。有 SHA-256 校验值时，可用
               PowerShell 的
               <code>Get-FileHash -Algorithm SHA256 -LiteralPath '安装包路径'</code> 查看。
             </p>
@@ -713,7 +785,7 @@
           <details>
             <summary>本机的分享链接可以发给其他人吗？</summary>
             <p>
-              桌面版只监听本机地址
+              联机版生成的分享链接使用本站地址。单机版只监听本机地址
               <code>127.0.0.1:18080</code
               >，默认的分享链接只能在这台电脑上打开。需要跨电脑访问时，请按仓库文档部署服务器版。
             </p>
@@ -735,6 +807,93 @@
       const repository = 'https://github.com/YZ3169/file-hub'
       const latestUrl = `${repository}/releases/latest`
       const byId = (id) => document.getElementById(id)
+      const onlineArtifacts = [
+        {
+          id: 'msi',
+          fileName: 'FileHub-client.msi',
+          href: './downloads/FileHub-client.msi',
+        },
+        {
+          id: 'zip',
+          fileName: 'FileHub-client-win64.zip',
+          href: './downloads/FileHub-client-win64.zip',
+        },
+      ]
+
+      function formatAssetSize(bytes) {
+        if (!Number.isFinite(bytes) || bytes <= 0) return ''
+        if (bytes < 1048576) {
+          return ` · ${Math.max(1, Math.round(bytes / 1024))} KB`
+        }
+        return ` · ${(bytes / 1048576).toFixed(1)} MB`
+      }
+
+      async function probeOnlineArtifact(item) {
+        try {
+          const response = await fetch(item.href, { method: 'HEAD', cache: 'no-store' })
+          const contentType = (response.headers.get('Content-Type') || '').toLowerCase()
+          const lengthHeader = response.headers.get('Content-Length')
+          const size = lengthHeader === null ? NaN : Number(lengthHeader)
+          if (
+            !response.ok ||
+            contentType.includes('text/html') ||
+            contentType.includes('application/json') ||
+            (lengthHeader !== null && (!Number.isFinite(size) || size <= 0))
+          ) {
+            return null
+          }
+          return { ...item, size }
+        } catch {
+          return null
+        }
+      }
+
+      async function loadOnlinePackages() {
+        const results = await Promise.all(onlineArtifacts.map(probeOnlineArtifact))
+        const available = results.filter(Boolean)
+        if (!available.length) return
+
+        for (const item of available) {
+          byId(`online-${item.id}-card`).hidden = false
+          byId(`online-${item.id}-meta`).textContent =
+            `${item.fileName}${formatAssetSize(item.size)}`
+        }
+        if (available.length === 1 && available[0].id === 'zip') {
+          byId('online-zip-card').classList.add('recommended')
+        }
+        byId('online-packages').hidden = false
+
+        try {
+          const response = await fetch('./downloads/SHA256SUMS', { cache: 'no-store' })
+          const contentType = (response.headers.get('Content-Type') || '').toLowerCase()
+          if (
+            !response.ok ||
+            contentType.includes('text/html') ||
+            contentType.includes('application/json')
+          ) {
+            return
+          }
+          const text = await response.text()
+          const checksums = new Map()
+          for (const line of text.split(/\r?\n/)) {
+            const match = line.trim().match(/^([a-f0-9]{64})\s+\*?([^\s/\\]+)$/i)
+            if (match) {
+              checksums.set(match[2], match[1].toLowerCase())
+            }
+          }
+          for (const item of available) {
+            const digest = checksums.get(item.fileName)
+            if (digest) {
+              byId(`online-${item.id}-digest`).textContent = digest
+              byId(`online-${item.id}-checksum`).hidden = false
+            }
+          }
+        } catch {
+          // Checksum file is optional; downloads remain usable without it.
+        }
+      }
+
+      loadOnlinePackages()
       const kinds = {
         msi: {
           suffix: '.msi',

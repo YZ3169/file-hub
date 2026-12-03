@@ -24,6 +24,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
@@ -31,6 +32,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -40,10 +43,21 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("desktop")
 @AutoConfigureMockMvc
 class OnlineAccessIntegrationTest {
+    private static final byte[] HOSTED_ZIP_BYTES = new byte[]{'P', 'K', 3, 4, 1, 2, 3, 4};
+    private static final String HOSTED_SHA256SUMS =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  FileHub-client-win64.zip\n";
+
     @TempDir static Path dir;
     @DynamicPropertySource
-    static void database(DynamicPropertyRegistry registry) {
+    static void database(DynamicPropertyRegistry registry) throws Exception {
         registry.add("filehub.data.dir", () -> dir.toAbsolutePath().toString().replace('\\', '/'));
+        Path publicRoot = dir.resolve("public-web");
+        Path downloads = publicRoot.resolve("downloads");
+        Files.createDirectories(downloads);
+        Files.write(downloads.resolve("FileHub-client-win64.zip"), HOSTED_ZIP_BYTES);
+        Files.writeString(downloads.resolve("SHA256SUMS"), HOSTED_SHA256SUMS, StandardCharsets.UTF_8);
+        String publicUri = publicRoot.toUri().toString();
+        registry.add("spring.web.resources.static-locations", () -> "classpath:/static/," + publicUri);
     }
 
     @Autowired MockMvc mvc;
@@ -113,5 +127,35 @@ class OnlineAccessIntegrationTest {
         mvc.perform(get("/.well-known/security.txt"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(40400));
+    }
+
+    @Test
+    void downloadPageCspAndHostedClientPackagesWorkWithoutAuth() throws Exception {
+        mvc.perform(get("/download.html"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Security-Policy",
+                        containsString("connect-src 'self' https://api.github.com")));
+
+        mvc.perform(get("/"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Security-Policy", not(containsString("api.github.com"))));
+
+        mvc.perform(get("/api/file/config"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Security-Policy", not(containsString("api.github.com"))));
+
+        mvc.perform(head("/downloads/FileHub-client-win64.zip"))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/downloads/FileHub-client-win64.zip"))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(HOSTED_ZIP_BYTES));
+
+        mvc.perform(get("/downloads/SHA256SUMS"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(HOSTED_SHA256SUMS));
+
+        mvc.perform(head("/downloads/FileHub-client.msi"))
+                .andExpect(status().isNotFound());
     }
 }

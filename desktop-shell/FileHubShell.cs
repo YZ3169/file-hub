@@ -46,7 +46,16 @@ namespace FileHubShell
             if (!Remote) return;
             AppUrl = null;
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            string config = File.Exists(UserConfig) ? UserConfig : bundled;
+            string config = bundled;
+            if (File.Exists(UserConfig))
+            {
+                if (!File.Exists(bundled)
+                        || string.Equals(Path.GetFullPath(UserConfig), Path.GetFullPath(bundled), StringComparison.OrdinalIgnoreCase)
+                        || File.GetLastWriteTimeUtc(UserConfig) >= File.GetLastWriteTimeUtc(bundled))
+                {
+                    config = UserConfig;
+                }
+            }
             try
             {
                 Uri uri;
