@@ -185,9 +185,12 @@ class DesktopDatabaseIntegrationTest {
         assertEquals(FileInfo.STATUS_DONE, done.getStatus());
         assertEquals(fileHash, done.getFileHash());
 
-        // 3. 关键词搜索走 LIKE 回退（desktop profile 关闭了 fulltext）
+        // 3. 关键词搜索走 LIKE 回退（desktop profile 关闭了 fulltext），大小写不敏感且转义通配符
         PageResponse<?> page = service.list(1, 10, "桌面", null, "time_desc", user, null);
         assertEquals(1, page.total());
+        assertEquals(1, service.list(1, 10, "桌面测试.TXT", null, "time_desc", user, null).total());
+        assertEquals(0, service.list(1, 10, "桌面_试", null, "time_desc", user, null).total());
+        assertEquals(0, service.list(1, 10, "桌面%试", null, "time_desc", user, null).total());
 
         // 4. 下载内容与原始字节一致
         try (InputStream in = service.openForRead(done)) {

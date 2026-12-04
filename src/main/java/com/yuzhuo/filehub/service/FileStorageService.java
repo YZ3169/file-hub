@@ -51,6 +51,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 /**
@@ -69,6 +70,7 @@ public class FileStorageService {
      * 锁顺序固定：file/content 锁 → gc 锁；GC 只拿 gc 锁，不反向拿内容锁。
      */
     private static final String GC_LOCK = "gc:physical";
+    private static final Pattern PURE_HAN_KEYWORD = Pattern.compile("^\\p{IsHan}{2,}$");
 
     private final FileInfoMapper fileInfoMapper;
     private final FileChunkMapper fileChunkMapper;
@@ -623,19 +625,16 @@ public class FileStorageService {
             String kw = keyword.trim();
             if (kw.matches("^[0-9a-fA-F]{64}$")) {
                 // 完整的 SHA-256：精确匹配才能走 file_hash 索引，也避免把 64 位串当成分词拆碎
-                qw.eq(FileInfo::getFileHash, kw.toLowerCase(java.util.Locale.ROOT));
-            } else if (props.getSearch().isFulltextEnabled() && kw.codePointCount(0, kw.length()) >= 2) {
-                // 中文文件名用 ngram 全文索引：LIKE '%关键词%' 在几万行之后必然全表扫描。
-                // file_id / file_hash 仍保留 LIKE，方便按短标识前缀找文件。
-                qw.and(w -> w.apply("MATCH(file_name) AGAINST({0} IN NATURAL LANGUAGE MODE)", kw)
-                        .or().like(FileInfo::getFileId, kw)
-                        .or().like(FileInfo::getFileHash, kw));
+                qw.eq(FileInfo::getFileHash, kw.toLowerCase(Locale.ROOT));
+            } else if (props.getSearch().isFulltextEnabled() && PURE_HAN_KEYWORD.matcher(kw).matches()) {
+                // 纯中文 >= 2 字走 ngram BOOLEAN MODE 短语匹配：避开 NATURAL LANGUAGE MODE 单行 IDF=0 归零与英文停用词误伤。
+                qw.apply("MATCH(file_name) AGAINST({0} IN BOOLEAN MODE)", "\"" + kw + "\"");
             } else {
-                // 单个字/字符：ngram 最小分词长度是 2，全文索引查不到，回退 LIKE。
-                // 桌面版 H2 没有 FULLTEXT，全文开关关闭后也走这里。
-                qw.and(w -> w.like(FileInfo::getFileName, kw)
-                        .or().like(FileInfo::getFileHash, kw)
-                        .or().like(FileInfo::getFileId, kw));
+                // 英文 / 混合 / 单字 / 短前缀，以及关闭全文索引的桌面版 H2，统一走大小写不敏感 LIKE。
+                String pattern = "%" + escapeLike(kw.toLowerCase(Locale.ROOT)) + "%";
+                qw.and(w -> w.apply("LOWER(file_name) LIKE {0} ESCAPE '!'", pattern)
+                        .or().apply("LOWER(file_hash) LIKE {0} ESCAPE '!'", pattern)
+                        .or().apply("LOWER(file_id) LIKE {0} ESCAPE '!'", pattern));
             }
         }
         switch (sort == null ? "" : sort) {
@@ -1617,6 +1616,10 @@ public class FileStorageService {
         } catch (RuntimeException e) {
             log.warn("发布文件生命周期事件失败 type={} fileId={}", type, info.getFileId(), e);
         }
+    }
+
+    private static String escapeLike(String s) {
+        return s.replace("!", "!!").replace("%", "!%").replace("_", "!_");
     }
 
     private static String abbreviate(List<Integer> list) {

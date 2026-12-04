@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { gotoWorkspace, injectSession, registerViaApi } from './helpers'
 
 test.describe('上传工作台', () => {
@@ -74,5 +74,61 @@ test.describe('上传工作台', () => {
     page.once('dialog', (dialog) => dialog.accept())
     await page.getByRole('button', { name: `删除 ${fileName}` }).click()
     await expect(page.locator('tbody tr').filter({ hasText: fileName })).toHaveCount(0)
+  })
+
+  test('分片上传中途断网失败 → 重试失败按钮断点跳过已传分片完成续传', async ({ page, request }) => {
+    const { session } = await registerViaApi(request, undefined)
+    await injectSession(page, session)
+    await gotoWorkspace(page)
+
+    await page.getByTestId('concurrency-select').selectOption('1')
+
+    let seenChunks = 0
+    let shouldFail = true
+    await page.route('**/api/file/chunk', async (route) => {
+      seenChunks += 1
+      if (shouldFail && seenChunks > 1) {
+        await route.abort('internetdisconnected')
+        return
+      }
+      await route.continue()
+    })
+
+    const fileName = `pw-offline-${Date.now()}.bin`
+    const payload = randomBytes(11 * 1024 * 1024)
+    const expectedSha = createHash('sha256').update(payload).digest('hex')
+
+    await page.locator('input[type="file"]:not([webkitdirectory])').setInputFiles({
+      name: fileName,
+      mimeType: 'application/octet-stream',
+      buffer: payload,
+    })
+
+    const card = page.locator('.task-card').filter({ hasText: fileName })
+    await expect(card).toContainText('失败', { timeout: 30_000 })
+
+    const retryBtn = page.getByTestId('retry-failed-button')
+    await expect(retryBtn).toBeVisible()
+
+    shouldFail = false
+    await page.unroute('**/api/file/chunk')
+    await retryBtn.click()
+
+    await expect(card).toContainText('跳过 1 片', { timeout: 30_000 })
+    await expect(card).toContainText('已完成', { timeout: 30_000 })
+    await expect(card).toContainText('SHA-256 校验通过')
+
+    const row = page.locator('tbody tr').filter({ hasText: fileName })
+    await expect(row).toBeVisible()
+
+    const downloadPromise = page.waitForEvent('download')
+    await page.getByRole('button', { name: `下载 ${fileName}` }).click()
+    const download = await downloadPromise
+    const downloadedBytes = await fs.readFile(await download.path())
+    expect(createHash('sha256').update(downloadedBytes).digest('hex')).toBe(expectedSha)
+
+    page.once('dialog', (dialog) => dialog.accept())
+    await page.getByRole('button', { name: `删除 ${fileName}` }).click()
+    await expect(row).toHaveCount(0)
   })
 })

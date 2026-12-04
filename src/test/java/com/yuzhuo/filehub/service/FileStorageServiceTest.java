@@ -1,5 +1,9 @@
 package com.yuzhuo.filehub.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.yuzhuo.filehub.auth.UserPrincipal;
 import com.yuzhuo.filehub.common.BizException;
 import com.yuzhuo.filehub.common.FileLockRegistry;
@@ -14,6 +18,7 @@ import com.yuzhuo.filehub.mapper.FileInfoMapper;
 import com.yuzhuo.filehub.storage.LocalDiskStorage;
 import com.yuzhuo.filehub.storage.LocalDiskStorage.ChunkWriteResult;
 import com.yuzhuo.filehub.util.HashUtil;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -74,6 +79,9 @@ class FileStorageServiceTest {
 
     @BeforeEach
     void setUp() {
+        if (TableInfoHelper.getTableInfo(FileInfo.class) == null) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), FileInfo.class);
+        }
         StorageProperties props = new StorageProperties();
         props.setChunkSize(5);
         props.setUploadExpireMinutes(60);
@@ -407,6 +415,36 @@ class FileStorageServiceTest {
         assertEquals(1, count);
         verify(fileInfoMapper).deleteTrashById(1L);
         verify(storage).delete(trashed.getStoragePath());
+    }
+
+    @Test
+    @DisplayName("列表检索：纯中文走 ngram BOOLEAN MODE 短语匹配，英文/特殊字符走转义后的大小写不敏感 LIKE")
+    void listUsesBooleanPhraseForChineseAndEscapedLikeForAscii() {
+        when(fileInfoMapper.selectPage(any(), any())).thenAnswer(inv -> new Page<>(1, 10));
+
+        service.list(1, 10, "测试报告", null, "time_desc", USER, null);
+        service.list(1, 10, "Quick-Note.txt", null, "time_desc", USER, null);
+        service.list(1, 10, "qa_ui_1%!.txt", null, "time_desc", USER, null);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<FileInfo>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(fileInfoMapper, org.mockito.Mockito.times(3)).selectPage(any(), captor.capture());
+
+        List<LambdaQueryWrapper<FileInfo>> wrappers = captor.getAllValues();
+        LambdaQueryWrapper<FileInfo> hanQuery = wrappers.get(0);
+        assertTrue(hanQuery.getSqlSegment().contains("MATCH(file_name) AGAINST("));
+        assertTrue(hanQuery.getSqlSegment().contains("IN BOOLEAN MODE"));
+        assertTrue(hanQuery.getParamNameValuePairs().containsValue("\"测试报告\""));
+
+        LambdaQueryWrapper<FileInfo> asciiQuery = wrappers.get(1);
+        assertFalse(asciiQuery.getSqlSegment().contains("MATCH("));
+        assertTrue(asciiQuery.getSqlSegment().contains("LOWER(file_name) LIKE"));
+        assertTrue(asciiQuery.getSqlSegment().contains("ESCAPE '!'"));
+        assertTrue(asciiQuery.getParamNameValuePairs().containsValue("%quick-note.txt%"));
+
+        LambdaQueryWrapper<FileInfo> escapedQuery = wrappers.get(2);
+        assertFalse(escapedQuery.getSqlSegment().contains("MATCH("));
+        assertTrue(escapedQuery.getParamNameValuePairs().containsValue("%qa!_ui!_1!%!!.txt%"));
     }
 
     private static FileInfo doneInfo() {

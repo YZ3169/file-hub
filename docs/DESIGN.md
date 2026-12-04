@@ -126,8 +126,8 @@ KEY idx_share_expires (expires_at)
 | 搜索词特征 | 查询路径 |
 |---|---|
 | 64 位十六进制 | `file_hash = ?` 精确匹配 |
-| ≥ 2 字符 | `MATCH(file_name) AGAINST(? IN NATURAL LANGUAGE MODE)` OR `file_id`/`file_hash` 模糊匹配 |
-| 1 字符（或桌面版 H2） | 回退 `file_name LIKE '%kw%'`（ngram 最小分词长度为 2） |
+| 纯中文 ≥ 2 字 | `MATCH(file_name) AGAINST('"..."' IN BOOLEAN MODE)` 短语匹配（避开自然语言模式单行 IDF=0 归零与英文停用词误伤） |
+| 英文 / 混合 / 单字 / 短前缀（或桌面版 H2） | `LOWER(file_name / file_hash / file_id) LIKE '%...%' ESCAPE '!'` |
 
 ---
 
