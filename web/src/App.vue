@@ -1,21 +1,13 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import BaseIcon from './components/BaseIcon.vue'
 import AppIcon from './components/AppIcon.vue'
 import UploadZone from './components/UploadZone.vue'
 import StatsBar from './components/StatsBar.vue'
 import TaskCard from './components/TaskCard.vue'
-import FileTable from './components/FileTable.vue'
 import ToastHost from './components/ToastHost.vue'
 import LoginView from './components/LoginView.vue'
 import UserMenu from './components/UserMenu.vue'
-import AdminIntegrityPanel from './components/AdminIntegrityPanel.vue'
-import AccountDialog from './components/AccountDialog.vue'
-import AuditPanel from './components/AuditPanel.vue'
-import AdminUsersPanel from './components/AdminUsersPanel.vue'
-import DesktopSyncPanel from './components/DesktopSyncPanel.vue'
-import KnowledgeBaseView from './components/KnowledgeBaseView.vue'
-import ShareView from './components/ShareView.vue'
 import { getPendingEditGrantCount } from './lib/api'
 import {
   applyTheme,
@@ -29,6 +21,17 @@ import {
 } from './stores/uploader'
 import { auth } from './lib/auth'
 import { formatBytes } from './lib/format'
+
+const FileTable = defineAsyncComponent(() => import('./components/FileTable.vue'))
+const AdminIntegrityPanel = defineAsyncComponent(
+  () => import('./components/AdminIntegrityPanel.vue'),
+)
+const AccountDialog = defineAsyncComponent(() => import('./components/AccountDialog.vue'))
+const AuditPanel = defineAsyncComponent(() => import('./components/AuditPanel.vue'))
+const AdminUsersPanel = defineAsyncComponent(() => import('./components/AdminUsersPanel.vue'))
+const DesktopSyncPanel = defineAsyncComponent(() => import('./components/DesktopSyncPanel.vue'))
+const KnowledgeBaseView = defineAsyncComponent(() => import('./components/KnowledgeBaseView.vue'))
+const ShareView = defineAsyncComponent(() => import('./components/ShareView.vue'))
 
 /** 分享链接是纯前端 hash 路由：#/s/<token>，不引入 vue-router */
 const SHARE_HASH = /^#\/s\/([A-Za-z0-9_-]{16,64})$/

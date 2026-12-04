@@ -1,5 +1,9 @@
 server:
   port: ${SERVER_PORT:8081}
+  compression:
+    enabled: true
+    min-response-size: 1KB
+    mime-types: text/html,text/css,text/javascript,application/javascript,image/svg+xml
   tomcat:
     max-swallow-size: -1          # 大文件上传中断时不要把连接直接掐掉
 
