@@ -8,12 +8,16 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Mapper
 public interface UserAccountMapper extends BaseMapper<UserAccount> {
 
     @Select("SELECT * FROM user_account WHERE username = #{username} LIMIT 1")
     UserAccount findByUsername(@Param("username") String username);
+
+    @Select("SELECT * FROM user_account WHERE role = 'ADMIN'")
+    List<UserAccount> findAdmins();
 
     @Select("SELECT * FROM user_account WHERE username = #{username} FOR UPDATE")
     UserAccount findByUsernameForUpdate(@Param("username") String username);

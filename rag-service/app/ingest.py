@@ -10,7 +10,7 @@ import httpx
 
 from .chunker import ChunkItem, split_segments
 from .clients.filehub import FileHubClient
-from .clients.llm import LlmClient
+from .clients.llm import LlmClient, uses_models
 from .config import Settings
 from .errors import IngestQueueFullError, PermanentIngestError
 from .models import RagEventItem
@@ -57,7 +57,7 @@ class IngestService:
         self._process_lock = asyncio.Lock()
         self._pull_lock = asyncio.Lock()
         self._report_lock = asyncio.Lock()
-        self.sqlite.use_embedding_model(settings.embedding_model or "default")
+        self.sqlite.use_embedding_model(self.llm.embedding_index)
         self._binding_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._binding_lock_waiters: dict[tuple[str, str], int] = {}
         self._event_failures: dict[int, int] = {}
@@ -210,6 +210,7 @@ class IngestService:
         except Exception as exc:
             logger.warning("清理旧版向量残留失败 kb=%s file=%s: %s", kb_id, file_id, exc)
 
+    @uses_models
     async def _ingest_upsert(self, ev: RagEventItem) -> str:
         payload = ev.payload or {}
         file_id = ev.fileId or payload.get("fileId")
@@ -273,7 +274,7 @@ class IngestService:
             segments = await parse_document_async(
                 raw,
                 file_name,
-                self.settings.external_parser_url,
+                "" if self.llm.private_mode else self.settings.external_parser_url,
                 http_client=self._http_client,
             )
             chunks = await asyncio.to_thread(
@@ -305,7 +306,7 @@ class IngestService:
             return "SKIPPED"
 
         # 2. 在锁外提前计算/读取向量（命中缓存则零 API 调用），避免持锁等待外部 Embedding I/O
-        model = self.settings.embedding_model or "default"
+        model = self.llm.embedding_index
         vectors: list[list[float]] | None = None
         embed_error: str | None = None
         try:
@@ -385,6 +386,7 @@ class IngestService:
         await self._deliver_status(report_id)
         return "FTS_ONLY"
 
+    @uses_models
     async def backfill_pending_vectors(self, limit: int = 10) -> int:
         if not self.llm.embedding_configured():
             return 0
@@ -401,7 +403,7 @@ class IngestService:
                     snapshots.append((item, chunks))
 
         upgraded = 0
-        model = self.settings.embedding_model
+        model = self.llm.embedding_index
         chunk_size = self.settings.chunk_size
         chunk_overlap = self.settings.chunk_overlap
         for item, chunks in snapshots:
@@ -482,6 +484,7 @@ class IngestService:
                     continue
         return upgraded
 
+    @uses_models
     async def rebuild_outdated_bindings(self, limit: int = 10) -> int:
         async with self._process_lock:
             outdated = self.sqlite.list_outdated_parser_bindings(
@@ -493,7 +496,7 @@ class IngestService:
             return 0
 
         rebuilt = 0
-        model = self.settings.embedding_model or "default"
+        model = self.llm.embedding_index
         chunk_size = self.settings.chunk_size
         chunk_overlap = self.settings.chunk_overlap
         for item in outdated:
@@ -546,7 +549,7 @@ class IngestService:
                     segments = await parse_document_async(
                         raw,
                         target_name,
-                        self.settings.external_parser_url,
+                        "" if self.llm.private_mode else self.settings.external_parser_url,
                         http_client=self._http_client,
                     )
                     chunks = await asyncio.to_thread(

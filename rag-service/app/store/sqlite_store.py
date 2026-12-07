@@ -266,6 +266,18 @@ class SqliteStore:
         with self._lock:
             self._conn.close()
 
+    def get_chat_config(self) -> str | None:
+        with self._lock:
+            row = self._conn.execute("SELECT v FROM sync_state WHERE k = 'chat_config'").fetchone()
+            return row["v"] if row else None
+
+    def set_chat_config(self, encrypted: str | None) -> None:
+        with self._tx() as conn:
+            if encrypted is None:
+                conn.execute("DELETE FROM sync_state WHERE k = 'chat_config'")
+            else:
+                conn.execute("INSERT OR REPLACE INTO sync_state (k, v) VALUES ('chat_config', ?)", (encrypted,))
+
     def get_last_event_id(self) -> int:
         with self._lock:
             row = self._conn.execute("SELECT v FROM sync_state WHERE k = 'last_event_id'").fetchone()

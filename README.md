@@ -49,7 +49,7 @@ Spring Boot 3 (Java 17)  ── Spring Security / Bearer / 限流 / 审计 / 指
 - **下载**：在 [Releases](https://github.com/YZ3169/file-hub/releases/latest) 的 **Assets** 中选 `FileHub-<版本>.msi`（向导安装，无需管理员权限；安装目录填上级目录即可自动建 `FileHub` 子目录）或 `FileHub-<版本>-portable.zip`（完整解压后运行 `FileHub.exe`）。不要下载 `Source code`。
 - **首次使用**：注册的**第一个账号自动成为管理员**；关闭窗口支持最小化到托盘，托盘支持开机自启；顶栏支持本地目录单向增量同步备份。
 - **数据与备份**：所有数据独立保存在 `%LOCALAPPDATA%\FileHubData`（`db/`、`storage/`、`logs/`），与安装目录分离；卸载程序不删用户数据，升级只需安装更高版本号 MSI。
-- **离线个人知识库**：在数据目录自动生成内部密钥后，配置模型参数运行 `scripts/start-rag-desktop.ps1`（或 `.sh`）即可拉起本地 `rag-service`。
+- **离线个人知识库**：桌面端自动生成内部密钥后，运行 `scripts/start-rag-desktop.ps1`（或 `.sh`）启动本地 `rag-service`。系统管理员在「知识库 → AI 模型配置中心」统一配置对话、向量、重排序模型，支持云端 API / 本地 Ollama 切换、连接测试与完全私有模式。详见 [AI 模型配置中心](rag-service/README.md#ai-模型配置中心)。
 
 <details>
 <summary>从源码构建桌面安装包 / 触发 GitHub Release</summary>

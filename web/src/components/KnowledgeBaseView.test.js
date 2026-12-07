@@ -1,11 +1,15 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import KnowledgeBaseView from './KnowledgeBaseView.vue'
 import { setSession } from '../lib/auth'
 import { state as uploaderState } from '../stores/uploader'
 
 const apiMocks = vi.hoisted(() => ({
   getRagHealth: vi.fn(),
+  getChatConfig: vi.fn(),
+  testModelConnection: vi.fn(),
+  saveChatConfig: vi.fn(),
+  resetChatConfig: vi.fn(),
   listKbs: vi.fn(),
   listKbFiles: vi.fn(),
   listKbMembers: vi.fn(),
@@ -96,6 +100,164 @@ describe('KnowledgeBaseView', () => {
       text: '# 原文内容',
       truncated: false,
       totalSize: 12,
+    })
+  })
+
+  describe('对话模型设置', () => {
+    const originalShowModal = HTMLDialogElement.prototype.showModal
+    beforeEach(() => {
+      HTMLDialogElement.prototype.showModal = vi.fn()
+      apiMocks.getRagHealth.mockResolvedValue({
+        online: true,
+        chatConfigured: false,
+        chatModel: 'partial',
+      })
+    })
+    afterAll(() => {
+      if (originalShowModal) HTMLDialogElement.prototype.showModal = originalShowModal
+      else delete HTMLDialogElement.prototype.showModal
+    })
+
+    it('知识库管理员无权修改系统对话模型', async () => {
+      const wrapper = mount(KnowledgeBaseView)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="chat-config-open"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('请联系系统管理员')
+      expect(apiMocks.getChatConfig).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('系统管理员可以保存密钥，刷新模型状态，并在编辑时保留原密钥', async () => {
+      setSession({ token: 'admin', user: { id: 2, role: 'ADMIN' } })
+      apiMocks.getChatConfig.mockResolvedValueOnce({ baseUrl: '', model: '', hasApiKey: false })
+      const wrapper = mount(KnowledgeBaseView)
+      await flushPromises()
+      const open = wrapper.get('[data-testid="chat-config-open"]')
+      expect(open.text()).toContain('配置 API Key')
+      await open.trigger('click')
+      await flushPromises()
+      const config = { baseUrl: 'https://test.example/v1', model: 'demo' }
+      await wrapper.get('dialog input[type="url"]').setValue(config.baseUrl)
+      await wrapper.get('dialog input[placeholder*="gpt"]').setValue(config.model)
+      await wrapper.get('dialog input[type="password"]').setValue('test-key')
+      apiMocks.getRagHealth.mockResolvedValue({
+        online: true,
+        chatConfigured: true,
+        chatModel: config.model,
+      })
+      await wrapper.get('dialog form').trigger('submit')
+      await flushPromises()
+      expect(apiMocks.saveChatConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ ...config, apiKey: 'test-key' }),
+      )
+      expect(wrapper.find('dialog').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="rag-online-banner"]').text()).toContain('对话：demo')
+      expect(JSON.stringify(localStorage)).not.toContain('test-key')
+
+      apiMocks.getChatConfig.mockResolvedValue({ ...config, hasApiKey: true, overridden: true })
+      await open.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('dialog input[type="password"]').element.value).toBe('')
+      apiMocks.saveChatConfig.mockRejectedValueOnce(new Error('保存失败'))
+      await wrapper.get('dialog form').trigger('submit')
+      await flushPromises()
+      expect(apiMocks.saveChatConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ...config, apiKey: null }),
+      )
+      expect(wrapper.get('dialog [role="alert"]').text()).toContain('保存失败')
+      await wrapper.get('dialog input[type="url"]').setValue('https://another.example/v1')
+      expect(wrapper.get('dialog').text()).toContain('请重新输入密钥')
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      await wrapper.get('dialog .reset').trigger('click')
+      await flushPromises()
+      expect(apiMocks.resetChatConfig).toHaveBeenCalledOnce()
+      expect(wrapper.find('dialog').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('独立测试本机向量模型并一次保存三个模型和私有模式', async () => {
+      setSession({ token: 'admin', user: { id: 2, role: 'ADMIN' } })
+      const ollamaBaseUrl = 'http://host.docker.internal:11434/v1'
+      apiMocks.getChatConfig.mockResolvedValue({
+        baseUrl: 'https://example.org/v1',
+        model: 'demo',
+        hasApiKey: true,
+        ollamaBaseUrl,
+      })
+      const wrapper = mount(KnowledgeBaseView)
+      await flushPromises()
+      await wrapper.get('[data-testid="chat-config-open"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="private-mode"]').setValue(true)
+      await wrapper.get('[data-testid="ollama"]').trigger('click')
+      await wrapper.get('[data-testid="model-embedding"]').trigger('click')
+      await wrapper.get('[data-testid="ollama"]').trigger('click')
+      await wrapper.get('[data-testid="test-connection"]').trigger('click')
+      await flushPromises()
+      expect(apiMocks.testModelConnection).toHaveBeenCalledWith({
+        kind: 'embedding',
+        privateMode: true,
+        enabled: true,
+        baseUrl: ollamaBaseUrl,
+        model: 'bge-m3',
+        apiKey: '',
+      })
+      expect(wrapper.text()).toContain('连接成功')
+      expect(apiMocks.saveChatConfig).not.toHaveBeenCalled()
+      await wrapper.get('[data-testid="model-rerank"]').trigger('click')
+      await wrapper.get('[data-testid="model-enabled"]').setValue(true)
+      await wrapper.get('dialog input[type="url"]').setValue('http://127.0.0.1:8080/v1')
+      await wrapper.get('dialog input[type="text"]').setValue('rank')
+      await wrapper.get('dialog input[type="password"]').setValue('rank-key')
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      await wrapper.get('dialog form').trigger('submit')
+      await flushPromises()
+      expect(apiMocks.saveChatConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          privateMode: true,
+          baseUrl: ollamaBaseUrl,
+          apiKey: '',
+          embedding: expect.objectContaining({ model: 'bge-m3', apiKey: '' }),
+          rerank: expect.objectContaining({ model: 'rank', apiKey: 'rank-key' }),
+        }),
+      )
+      wrapper.unmount()
+    })
+
+    it('支持云端 API 与本地 Ollama 互切并保留已填密钥', async () => {
+      setSession({ token: 'admin', user: { id: 2, role: 'ADMIN' } })
+      const ollamaBaseUrl = 'http://127.0.0.1:11434/v1'
+      apiMocks.getChatConfig.mockResolvedValue({
+        baseUrl: 'https://cloud.example/v1',
+        model: 'gpt-4o-mini',
+        hasApiKey: true,
+        privateMode: false,
+        ollamaBaseUrl,
+      })
+      const wrapper = mount(KnowledgeBaseView)
+      await flushPromises()
+      await wrapper.get('[data-testid="chat-config-open"]').trigger('click')
+      await flushPromises()
+
+      // 切到 Ollama 再切回云端 API，原云端地址和模型不丢失
+      await wrapper.get('[data-testid="ollama"]').trigger('click')
+      expect(wrapper.get('dialog input[type="url"]').element.value).toBe(ollamaBaseUrl)
+      expect(wrapper.get('dialog input[type="text"]').element.value).toBe('qwen3:8b')
+      await wrapper.get('[data-testid="provider-cloud"]').trigger('click')
+      expect(wrapper.get('dialog input[type="url"]').element.value).toBe('https://cloud.example/v1')
+      expect(wrapper.get('dialog input[type="text"]').element.value).toBe('gpt-4o-mini')
+
+      // 修改新输入的 URL 拼写时不会误清空刚填的新 API Key
+      await wrapper.get('dialog input[type="password"]').setValue('fresh-key')
+      await wrapper
+        .get('dialog input[type="url"]')
+        .setValue('https://cloud.example/v1/chat/completions')
+      expect(wrapper.get('dialog input[type="password"]').element.value).toBe('fresh-key')
+
+      // 开启完全私有模式后，云端快捷切换按钮被禁用
+      await wrapper.get('[data-testid="private-mode"]').setValue(true)
+      expect(wrapper.get('[data-testid="provider-cloud"]').attributes('disabled')).toBeDefined()
+      wrapper.unmount()
     })
   })
 

@@ -691,6 +691,22 @@ export const saveKbFileText = (kbId, fileId, content, expectedFileHash = null) =
 
 export const getRagHealth = () => request('/api/rag/health', { timeout: 5_000 })
 
+const chatConfigPath = '/api/admin/rag/chat-config'
+export const getChatConfig = () => request(chatConfigPath)
+export const testModelConnection = (config) =>
+  request(`${chatConfigPath}/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  })
+export const saveChatConfig = (config) =>
+  request(chatConfigPath, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  })
+export const resetChatConfig = () => request(chatConfigPath, { method: 'DELETE' })
+
 export const searchRag = ({ query, kbIds = [], topK = 6 }) =>
   request('/api/rag/search', {
     method: 'POST',

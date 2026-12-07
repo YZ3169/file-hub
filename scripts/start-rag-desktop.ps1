@@ -7,13 +7,17 @@ $VenvPy = Join-Path $RagDir ".venv\Scripts\python.exe"
 if (-not (Test-Path $VenvPy)) {
     Write-Host "[file-hub RAG] 初始化 Python 虚拟环境..."
     python -m venv (Join-Path $RagDir ".venv")
+}
+& $VenvPy -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('cryptography') is None)"
+if ($LASTEXITCODE -ne 0) {
     & $VenvPy -m pip install -r (Join-Path $RagDir "requirements.txt")
+    if ($LASTEXITCODE -ne 0) { throw "安装 RAG 依赖失败" }
 }
 
 $EnvFile = Join-Path $RagDir ".env"
 if (-not (Test-Path $EnvFile)) {
     Copy-Item (Join-Path $RagDir ".env.example") $EnvFile
-    Write-Host "[file-hub RAG] 已生成默认配置文件: $EnvFile（请按需填入外部模型 API Key 与 RAG_INTERNAL_SECRET）"
+    Write-Host "[file-hub RAG] 已生成默认配置文件: $EnvFile（对话、向量和重排序模型可在知识库页面配置）"
 }
 
 Get-Content $EnvFile | ForEach-Object {

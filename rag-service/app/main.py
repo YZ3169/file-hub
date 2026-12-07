@@ -5,6 +5,7 @@ from fastapi.responses import StreamingResponse
 import httpx
 
 from .auth import is_valid_internal_secret, verify_internal_secret
+from .chat_config import chat_config_router
 from .clients.filehub import FileHubClient
 from .clients.llm import LlmClient
 from .config import Settings, get_settings
@@ -64,6 +65,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     )
     filehub_client = FileHubClient(settings, http_client=http_client)
     llm_client = LlmClient(settings, http_client=http_client)
+    app.include_router(chat_config_router(sqlite_store, llm_client))
     ingest_service = IngestService(
         settings,
         sqlite_store,
@@ -88,8 +90,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok",
             "qdrantMode": settings.qdrant_mode.lower(),
-            "embeddingModel": settings.embedding_model,
-            "chatModel": settings.chat_model,
+            "embeddingModel": llm_client.settings.embedding_model,
+            "rerankModel": llm_client.settings.rerank_model if llm_client.rerank_configured() else "",
+            "privateMode": llm_client.private_mode,
+            "chatModel": llm_client.settings.chat_model,
             "embeddingConfigured": llm_client.embedding_configured(),
             "chatConfigured": llm_client.chat_configured(),
             "message": "RAG 服务运行正常",

@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuzhuo.filehub.auth.UserPrincipal;
 import com.yuzhuo.filehub.common.BizException;
+import com.yuzhuo.filehub.rag.dto.ChatConfigUpdate;
+import com.yuzhuo.filehub.rag.dto.ChatConfigVO;
 import com.yuzhuo.filehub.rag.dto.RagChatRequest;
 import com.yuzhuo.filehub.rag.dto.RagHealthVO;
 import com.yuzhuo.filehub.rag.dto.RagSearchHitVO;
@@ -101,7 +103,7 @@ public class RagProxyService {
 
     public RagHealthVO health() {
         if (!properties.isEnabled()) {
-            return new RagHealthVO(false, false, "", "", "", false, false, "RAG 功能未开启");
+            return new RagHealthVO(false, false, "", "", "", false, false, false, "", "RAG 功能未开启");
         }
         try {
             String base = properties.getBaseUrl().replaceAll("/+$", "");
@@ -123,14 +125,54 @@ public class RagProxyService {
                             node.path("chatModel").asText(""),
                             node.path("embeddingConfigured").asBoolean(false),
                             node.path("chatConfigured").asBoolean(false),
+                            node.path("privateMode").asBoolean(false),
+                            node.path("rerankModel").asText(""),
                             node.path("message").asText("RAG 服务运行正常"));
                 }
-                return new RagHealthVO(true, false, "", "", "", false, false,
+                return new RagHealthVO(true, false, "", "", "", false, false, false, "",
                         "RAG 服务返回异常状态码：" + resp.statusCode());
             }
         } catch (Exception e) {
-            return new RagHealthVO(true, false, "", "", "", false, false,
+            return new RagHealthVO(true, false, "", "", "", false, false, false, "",
                     "RAG 服务未连接（仅影响知识库检索与问答，不影响文件上传与管理）");
+        }
+    }
+
+    ChatConfigVO chatConfig(String method, ChatConfigUpdate update) {
+        if (!properties.isEnabled()) {
+            throw new BizException(43012, "RAG 功能未开启");
+        }
+        try {
+            String base = properties.getBaseUrl().replaceAll("/+$", "");
+            boolean test = "POST".equals(method);
+            HttpRequest request = HttpRequest.newBuilder(URI.create(base + "/internal/chat/config" + (test ? "/test" : "")))
+                    .timeout(Duration.ofSeconds(test ? 25 : 5))
+                    .header(RagInternalAuthFilter.HEADER_SECRET, properties.getInternalSecret().trim())
+                    .header("Content-Type", "application/json")
+                    .method(method, update == null ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(update)))
+                    .build();
+            HttpResponse<InputStream> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream body = resp.body()) {
+                // 仅返回白名单字段，不记录或透传可能携带凭据的上游错误正文。
+                return switch (resp.statusCode()) {
+                    case 200 -> objectMapper.readValue(readBoundedUtf8(body, MAX_HEALTH_BODY_BYTES), ChatConfigVO.class);
+                    case 400 -> throw new BizException(10001, "请检查模型名称和 API 地址，公网地址需使用 HTTPS，且不能包含账号、查询参数或片段");
+                    case 409 -> throw new BizException(10001, "请填写 API Key，更换服务地址后需重新输入密钥");
+                    case 403 -> throw new BizException(10001, "完全私有模式仅允许本机、Docker 宿主机或私有 IP 地址。请检查所有启用的模型");
+                    case 423 -> throw new BizException(43014, "正在处理文档或模型请求，请稍后再保存");
+                    case 502 -> throw new BizException(50301, "连接测试失败，请检查服务地址、模型名称、API Key 和接口兼容性");
+                    case 504 -> throw new BizException(50301, "连接测试超时，请确认模型已启动并可从 RAG 服务访问");
+                    case 422 -> throw new BizException(10001, "请检查模型配置，API Key 不能包含空格或非英文符号");
+                    case 404 -> throw new BizException(50301, "请先将 rag-service 更新至支持模型设置的版本");
+                    default -> throw new BizException(50301, "AI 模型配置服务暂不可用，请检查 RAG 服务连接和内部鉴权");
+                };
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BizException(50301, "模型配置请求已中断");
+        } catch (IOException | IllegalArgumentException e) {
+            throw new BizException(50301, "无法连接 AI 模型配置服务，请检查 RAG 服务");
         }
     }
 

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import BaseIcon from './BaseIcon.vue'
+import ChatConfigDialog from './ChatConfigDialog.vue'
 import FilePreviewDialog from './FilePreviewDialog.vue'
 import FileTextEditorDialog from './FileTextEditorDialog.vue'
 import TaskCard from './TaskCard.vue'
@@ -51,6 +52,14 @@ const health = ref({
 const kbs = ref([])
 const selectedKbId = ref('')
 const activeTab = ref('chat')
+const showChatConfig = ref(false)
+const canConfigureChat = computed(() => auth.user?.role === 'ADMIN')
+
+function onChatConfigSaved(reset) {
+  showChatConfig.value = false
+  toast(reset ? '已恢复服务器默认配置' : 'AI 模型设置已生效', 'success')
+  refreshHealth()
+}
 
 const kbFiles = ref([])
 const kbMembers = ref([])
@@ -847,11 +856,28 @@ onBeforeUnmount(() => {
     <div v-else class="kb-online-banner" data-testid="rag-online-banner">
       <span class="dot-ok"></span>
       <span>
-        RAG 已连接（模式：{{ health.qdrantMode === 'server' ? '团队 Qdrant' : '桌面离线' }} ·
-        对话：{{ health.chatModel || '未配置' }} · Embedding：{{
-          health.embeddingModel || '未配置（仅全文）'
-        }}）
+        RAG 已连接 · 对话：{{ health.chatConfigured ? health.chatModel : '未配置' }} · 向量：{{
+          health.embeddingConfigured ? health.embeddingModel : '未配置（仅全文）'
+        }}
+        · 重排序：{{ health.rerankModel || '未启用' }}
       </span>
+      <span v-if="health.privateMode" class="private-badge"
+        ><BaseIcon name="shield" :size="14" />完全私有模式</span
+      >
+      <button
+        v-if="canConfigureChat"
+        class="btn btn-sm"
+        :class="health.chatConfigured ? 'btn-ghost' : 'btn-primary'"
+        type="button"
+        data-testid="chat-config-open"
+        @click="showChatConfig = true"
+      >
+        <BaseIcon name="key" :size="14" />
+        {{ health.chatConfigured ? 'AI 模型配置中心' : 'AI 模型配置中心 · 配置 API Key' }}
+      </button>
+      <span v-else-if="!health.chatConfigured" class="config-hint"
+        >请联系系统管理员配置对话模型</span
+      >
       <button
         v-if="pendingGrants.length"
         class="btn btn-primary btn-sm"
@@ -1400,6 +1426,12 @@ onBeforeUnmount(() => {
       @change="onKbUploadPicked"
     />
 
+    <ChatConfigDialog
+      v-if="showChatConfig && canConfigureChat"
+      @close="showChatConfig = false"
+      @saved="onChatConfigSaved"
+    />
+
     <!-- 申请编辑理由弹窗 -->
     <div v-if="requestingFile" class="panel-backdrop" @click.self="requestingFile = null">
       <section class="panel-dialog small-dialog" role="dialog" aria-modal="true">
@@ -1530,6 +1562,7 @@ onBeforeUnmount(() => {
 .kb-offline-banner,
 .kb-online-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 10px 14px;
@@ -1540,6 +1573,15 @@ onBeforeUnmount(() => {
 }
 .kb-offline-banner {
   border-color: rgba(245, 158, 11, 0.45);
+}
+.config-hint {
+  color: var(--warn);
+}
+.private-badge {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--ok);
 }
 .dot-ok {
   width: 8px;

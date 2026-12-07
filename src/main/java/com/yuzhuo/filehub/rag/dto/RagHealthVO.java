@@ -8,5 +8,7 @@ public record RagHealthVO(
         String chatModel,
         boolean embeddingConfigured,
         boolean chatConfigured,
+        boolean privateMode,
+        String rerankModel,
         String message
 ) {}

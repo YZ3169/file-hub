@@ -1,7 +1,10 @@
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from collections.abc import AsyncIterator
+from functools import wraps
+import hashlib
 import ipaddress
 import json
+import socket
 from typing import Any
 from urllib.parse import urlparse
 import httpx
@@ -11,6 +14,31 @@ from ..config import Settings
 
 def _make_timeout(read_seconds: float) -> httpx.Timeout:
     return httpx.Timeout(connect=10.0, read=read_seconds, write=30.0, pool=10.0)
+
+
+def private_model_url(base_url: str) -> str:
+    """仅允许回环、RFC1918、IPv6 ULA 和 Docker 宿主机。连接使用已验证的数字地址。"""
+    url = httpx.URL(base_url)
+    host = url.host
+    if host == "localhost":
+        host = "127.0.0.1"
+    elif host == "host.docker.internal":
+        host = socket.gethostbyname(host)
+    ip = ipaddress.ip_address(host)
+    if not ip.is_loopback and not any(ip in ipaddress.ip_network(net) for net in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"
+    )):
+        raise ValueError("非私有地址")
+    return str(url.copy_with(host=str(ip)))
+
+
+def uses_models(method):
+    """保持同一入库或检索任务的模型与索引一致，任务之间仍可并行。"""
+    @wraps(method)
+    async def wrapped(self, *args, **kwargs):
+        with self.llm.operation():
+            return await method(self, *args, **kwargs)
+    return wrapped
 
 
 def _allows_empty_api_key(base_url: str) -> bool:
@@ -23,7 +51,7 @@ def _allows_empty_api_key(base_url: str) -> bool:
         host in {"localhost", "host.docker.internal"}
         or host.endswith(".local")
         or host.endswith(".internal")
-        or "." not in host
+        or ("." not in host and ":" not in host and not host.isdigit())
     ):
         return True
     try:
@@ -53,15 +81,44 @@ class LlmClient:
         self.settings = settings
         self._transport = transport
         self._shared_client = http_client
+        self.private_mode = False
+        self.active_operations = 0
+        self.embedding_index = settings.embedding_model or "default"
+
+    @contextmanager
+    def operation(self):
+        self.active_operations += 1
+        try:
+            yield
+        finally:
+            self.active_operations -= 1
+
+    def configure(self, settings: Settings, private_mode: bool, managed_embedding: bool) -> None:
+        self.settings = settings
+        self.private_mode = private_mode
+        self.embedding_index = settings.embedding_model or "default"
+        if managed_embedding and settings.embedding_model:
+            identity = settings.embedding_base_url.rstrip("/") + "\n" + settings.embedding_model
+            self.embedding_index = "ui_" + hashlib.sha256(identity.encode()).hexdigest()
+
+    def _base(self, url: str) -> str:
+        return (private_model_url(url) if self.private_mode else url).rstrip("/")
 
     @asynccontextmanager
     async def _client_ctx(self, read_timeout: float) -> AsyncIterator[httpx.AsyncClient]:
-        if self._shared_client is not None and self._transport is None:
+        if not self.private_mode and self._shared_client is not None and self._transport is None:
             yield self._shared_client
             return
         async with httpx.AsyncClient(
             timeout=_make_timeout(read_timeout),
             transport=self._transport,
+            trust_env=not self.private_mode,
+            mounts=(
+                {"all://127.0.0.1": None, "all://localhost": None, "all://[::1]": None}
+                if self._transport is None and not self.private_mode
+                else None
+            ),
+            follow_redirects=False,
         ) as client:
             yield client
 
@@ -91,7 +148,7 @@ class LlmClient:
             return []
         if not self.embedding_configured():
             raise RuntimeError("Embedding API 未配置")
-        base = self.settings.embedding_base_url.rstrip("/")
+        base = self._base(self.settings.embedding_base_url)
         headers = {"Content-Type": "application/json"}
         if self.settings.embedding_api_key:
             headers["Authorization"] = f"Bearer {self.settings.embedding_api_key}"
@@ -129,7 +186,7 @@ class LlmClient:
     async def rerank(self, query: str, documents: list[str]) -> list[tuple[int, float]]:
         if not self.rerank_configured() or not documents:
             return []
-        base = self.settings.rerank_base_url.rstrip("/")
+        base = self._base(self.settings.rerank_base_url)
         headers = {"Content-Type": "application/json"}
         if self.settings.rerank_api_key:
             headers["Authorization"] = f"Bearer {self.settings.rerank_api_key}"
@@ -150,12 +207,13 @@ class LlmClient:
         return [(int(r["index"]), float(r["relevance_score"])) for r in results]
 
     async def stream_chat(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
+        settings = self.settings
         if not self.chat_configured():
-            raise RuntimeError("对话大模型 API 未配置，请设置 CHAT_BASE_URL / CHAT_API_KEY / CHAT_MODEL")
-        base = self.settings.chat_base_url.rstrip("/")
+            raise RuntimeError("请联系系统管理员在知识库页面配置对话模型")
+        base = self._base(settings.chat_base_url)
         headers = {"Content-Type": "application/json"}
-        if self.settings.chat_api_key:
-            headers["Authorization"] = f"Bearer {self.settings.chat_api_key}"
+        if settings.chat_api_key:
+            headers["Authorization"] = f"Bearer {settings.chat_api_key}"
 
         async with self._client_ctx(read_timeout=180.0) as client:
             async with client.stream(
@@ -163,16 +221,15 @@ class LlmClient:
                 f"{base}/chat/completions",
                 headers=headers,
                 json={
-                    "model": self.settings.chat_model,
+                    "model": settings.chat_model,
                     "messages": messages,
                     "stream": True,
-                    "temperature": self.settings.chat_temperature,
+                    "temperature": settings.chat_temperature,
                 },
                 timeout=_make_timeout(180.0),
             ) as resp:
-                if resp.status_code >= 400:
-                    err_text = (await resp.aread()).decode("utf-8", errors="replace")
-                    raise RuntimeError(f"LLM 请求失败 ({resp.status_code}): {err_text[:300]}")
+                if not resp.is_success:
+                    raise RuntimeError(f"LLM 请求失败 ({resp.status_code})")
                 async for line in resp.aiter_lines():
                     if not line or not line.startswith("data:"):
                         continue

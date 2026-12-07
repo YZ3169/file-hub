@@ -143,6 +143,29 @@ class KbAndRagIntegrationTest {
                     os.write(resp);
                 }
             });
+            RAG_STUB.createContext("/internal/chat/config", ex -> {
+                String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                if ("POST".equals(ex.getRequestMethod()) && (!ex.getRequestURI().getPath().endsWith("/test")
+                        || !body.contains("embedding"))) {
+                    ex.sendResponseHeaders(400, -1);
+                    ex.close();
+                    return;
+                }
+                if (!"test-rag-secret".equals(ex.getRequestHeaders().getFirst("X-Rag-Internal-Secret"))
+                        || ("PUT".equals(ex.getRequestMethod()) && !body.contains("test-config-key"))) {
+                    ex.sendResponseHeaders(401, -1);
+                    ex.close();
+                    return;
+                }
+                byte[] resp = ("{\"baseUrl\":\"https://example.org/v1\",\"model\":\"test-model\","
+                        + "\"embedding\":{\"model\":\"demo\",\"apiKey\":\"nested-secret\"},"
+                        + "\"hasApiKey\":true,\"overridden\":true,\"apiKey\":\"test-config-key\"}")
+                        .getBytes(StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(body.contains("invalid-model") ? 400 : 200, resp.length);
+                try (OutputStream os = ex.getResponseBody()) {
+                    os.write(resp);
+                }
+            });
             RAG_STUB.createContext("/internal/chat/stream", ex -> {
                 ex.getRequestBody().readAllBytes();
                 String sse = "event: citations\n"
@@ -232,6 +255,38 @@ class KbAndRagIntegrationTest {
         } catch (RuntimeException e) {
             return authService.login(new LoginRequest(username, "pass123456"));
         }
+    }
+
+    @Test
+    void onlySystemAdminsCanManageChatConfigAndSecretsAreNeverReturned() throws Exception {
+        String path = "/api/admin/rag/chat-config";
+        String body = "{\"baseUrl\":\"https://example.org/v1\",\"model\":\"test-model\",\"apiKey\":\"test-config-key\"}";
+        UserAccount account = userAccountMapper.selectById(registerOrLogin("rag_config_admin").user().id());
+        account.setRole("ADMIN");
+        userAccountMapper.updateById(account);
+        String admin = "Bearer " + authService.login(new LoginRequest("rag_config_admin", "pass123456")).token();
+        String user = "Bearer " + registerOrLogin("rag_config_user").token();
+        String probe = body.replace("{", "{\"kind\":\"embedding\",");
+        mvc.perform(post(path + "/test").header("Authorization", user).contentType(MediaType.APPLICATION_JSON)
+                        .content(probe)).andExpect(status().isForbidden());
+        mvc.perform(post(path + "/test").header("Authorization", admin).contentType(MediaType.APPLICATION_JSON)
+                        .content(probe)).andExpect(jsonPath("$.code").value(0));
+        for (var request : List.of(get(path), put(path).contentType(MediaType.APPLICATION_JSON).content(body), delete(path))) {
+            mvc.perform(request.header("Authorization", user)).andExpect(status().isForbidden());
+        }
+        for (var request : List.of(get(path), put(path).contentType(MediaType.APPLICATION_JSON).content(body), delete(path))) {
+            mvc.perform(request.header("Authorization", admin))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(0))
+                    .andExpect(jsonPath("$.data.hasApiKey").value(true))
+                    .andExpect(jsonPath("$.data.embedding.model").value("demo"))
+                    .andExpect(jsonPath("$.data.embedding.apiKey").doesNotExist())
+                    .andExpect(jsonPath("$.data.apiKey").doesNotExist());
+        }
+        String error = mvc.perform(put(path).header("Authorization", admin).contentType(MediaType.APPLICATION_JSON)
+                        .content(body.replace("test-model", "invalid-model")))
+                .andExpect(jsonPath("$.code").value(10001)).andReturn().getResponse().getContentAsString();
+        assertFalse(error.contains("test-config-key"));
     }
 
     @Test

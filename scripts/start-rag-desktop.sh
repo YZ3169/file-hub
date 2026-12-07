@@ -8,12 +8,14 @@ VENV_PY="$RAG_DIR/.venv/bin/python"
 if [[ ! -x "$VENV_PY" ]]; then
   echo "[file-hub RAG] 初始化 Python 虚拟环境..."
   python3 -m venv "$RAG_DIR/.venv"
+fi
+if ! "$VENV_PY" -c 'import cryptography' 2>/dev/null; then
   "$VENV_PY" -m pip install -r "$RAG_DIR/requirements.txt"
 fi
 
 if [[ ! -f "$RAG_DIR/.env" ]]; then
   cp "$RAG_DIR/.env.example" "$RAG_DIR/.env"
-  echo "[file-hub RAG] 已生成默认配置文件: $RAG_DIR/.env（请按需填入外部模型 API Key 与 RAG_INTERNAL_SECRET）"
+  echo "[file-hub RAG] 已生成默认配置文件: $RAG_DIR/.env（对话、向量和重排序模型可在知识库页面配置）"
 fi
 
 # 安全的逐行纯文本 KEY=VALUE 解析（严禁 source 执行任意 shell 命令）

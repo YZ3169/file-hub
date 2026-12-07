@@ -4,7 +4,7 @@ import json
 import logging
 from typing import Any
 
-from .clients.llm import LlmClient
+from .clients.llm import LlmClient, uses_models
 from .config import Settings
 from .models import ChatHistoryItem, SearchHit
 from .store.sqlite_store import CURRENT_BINDING_AUDIT_VERSION, SqliteStore
@@ -46,6 +46,7 @@ class QaService:
         self.vectors = vector_store
         self.llm = llm_client
 
+    @uses_models
     async def hybrid_search(
         self, query: str, kb_ids: list[str], top_k: int = 6
     ) -> tuple[list[SearchHit], str]:
@@ -67,7 +68,7 @@ class QaService:
                 q_vecs = await self.llm.embed_texts([query])
                 if q_vecs:
                     raw_vec_rows = await self.vectors.search(
-                        q_vecs[0], kb_ids, top_k=max(top_k * 3, 15), embedding_model=self.settings.embedding_model
+                        q_vecs[0], kb_ids, top_k=max(top_k * 3, 15), embedding_model=self.llm.embedding_index
                     )
                     valid_hashes = self.sqlite.get_searchable_vector_bindings(
                         [(r["kb_id"], r["file_id"]) for r in raw_vec_rows],
@@ -163,12 +164,14 @@ class QaService:
                 yield _sse_frame("citations", [h.model_dump() for h in hits])
                 yield _sse_frame(
                     "error",
-                    {"message": "对话大模型 API 未配置，请在 rag-service 配置 CHAT_BASE_URL / CHAT_API_KEY / CHAT_MODEL"},
+                    {"message": "对话模型未配置，请由系统管理员在知识库页顶部打开「AI 模型配置中心」。"},
                 )
                 return
 
             messages = self._build_messages(query, hits, True, history or [])
-            async with contextlib.aclosing(self.llm.stream_chat(messages)) as stream:
+            async with contextlib.AsyncExitStack() as stack:
+                stack.enter_context(self.llm.operation())
+                stream = await stack.enter_async_context(contextlib.aclosing(self.llm.stream_chat(messages)))
                 async for delta in stream:
                     if not decided:
                         pending += delta
