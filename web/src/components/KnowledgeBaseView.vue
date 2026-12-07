@@ -1314,71 +1314,73 @@ onBeforeUnmount(() => {
                   <div v-if="f.errorMessage" class="err-hint">{{ f.errorMessage }}</div>
                 </td>
                 <td>{{ f.chunkCount }}</td>
-                <td class="row-btns">
-                  <button
-                    class="btn btn-ghost btn-sm"
-                    type="button"
-                    @click="
-                      openPreview(f.kbId, f.fileId, f.fileName, f.relativePath, null, f.fileSize)
-                    "
-                  >
-                    预览
-                  </button>
-                  <button
-                    v-if="f.canEdit && f.textEditable"
-                    class="btn btn-ghost btn-sm"
-                    type="button"
-                    data-testid="kb-edit-text-btn"
-                    @click="editorTarget = f"
-                  >
-                    在线编辑
-                  </button>
-                  <button
-                    v-if="f.canEdit"
-                    class="btn btn-ghost btn-sm"
-                    type="button"
-                    data-testid="kb-overwrite-btn"
-                    @click="triggerOverwrite(f)"
-                  >
-                    覆盖上传
-                  </button>
-                  <button
-                    v-if="!f.canEdit && !f.hasPendingEditRequest"
-                    class="btn btn-ghost btn-sm"
-                    type="button"
-                    data-testid="kb-request-edit-btn"
-                    @click="requestingFile = f"
-                  >
-                    申请编辑
-                  </button>
-                  <span v-else-if="!f.canEdit && f.hasPendingEditRequest" class="pending-tag">
-                    申请待审批
-                  </span>
-                  <button
-                    v-if="f.ownerId === auth.user?.id && selectedKb.spaceType === 'TEAM'"
-                    class="btn btn-ghost btn-sm"
-                    type="button"
-                    data-testid="kb-manage-grants-btn"
-                    @click="openGrantModal(f)"
-                  >
-                    编辑授权
-                  </button>
-                  <button
-                    v-if="canWriteSelectedKb"
-                    class="btn btn-ghost btn-sm"
-                    type="button"
-                    @click="triggerReindex(f.fileId)"
-                  >
-                    重索引
-                  </button>
-                  <button
-                    v-if="canWriteSelectedKb"
-                    class="btn btn-danger btn-sm"
-                    type="button"
-                    @click="unbindFile(f.fileId)"
-                  >
-                    移除
-                  </button>
+                <td>
+                  <div class="row-btns">
+                    <button
+                      class="btn btn-ghost btn-sm"
+                      type="button"
+                      @click="
+                        openPreview(f.kbId, f.fileId, f.fileName, f.relativePath, null, f.fileSize)
+                      "
+                    >
+                      预览
+                    </button>
+                    <button
+                      v-if="f.canEdit && f.textEditable"
+                      class="btn btn-ghost btn-sm"
+                      type="button"
+                      data-testid="kb-edit-text-btn"
+                      @click="editorTarget = f"
+                    >
+                      在线编辑
+                    </button>
+                    <button
+                      v-if="f.canEdit"
+                      class="btn btn-ghost btn-sm"
+                      type="button"
+                      data-testid="kb-overwrite-btn"
+                      @click="triggerOverwrite(f)"
+                    >
+                      覆盖上传
+                    </button>
+                    <button
+                      v-if="!f.canEdit && !f.hasPendingEditRequest"
+                      class="btn btn-ghost btn-sm"
+                      type="button"
+                      data-testid="kb-request-edit-btn"
+                      @click="requestingFile = f"
+                    >
+                      申请编辑
+                    </button>
+                    <span v-else-if="!f.canEdit && f.hasPendingEditRequest" class="pending-tag">
+                      申请待审批
+                    </span>
+                    <button
+                      v-if="f.ownerId === auth.user?.id && selectedKb.spaceType === 'TEAM'"
+                      class="btn btn-ghost btn-sm"
+                      type="button"
+                      data-testid="kb-manage-grants-btn"
+                      @click="openGrantModal(f)"
+                    >
+                      编辑授权
+                    </button>
+                    <button
+                      v-if="canWriteSelectedKb"
+                      class="btn btn-ghost btn-sm"
+                      type="button"
+                      @click="triggerReindex(f.fileId)"
+                    >
+                      重索引
+                    </button>
+                    <button
+                      v-if="canWriteSelectedKb"
+                      class="btn btn-danger btn-sm"
+                      type="button"
+                      @click="unbindFile(f.fileId)"
+                    >
+                      移除
+                    </button>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -1872,20 +1874,29 @@ onBeforeUnmount(() => {
 }
 .kb-table th,
 .kb-table td {
-  padding: 8px;
+  padding: 10px 8px;
   border-bottom: 1px solid var(--border);
   text-align: left;
+  vertical-align: middle;
+}
+.kb-table th,
+.kb-table td:nth-child(2),
+.kb-table td:nth-child(4) {
+  white-space: nowrap;
 }
 .sub-path,
 .err-hint {
   font-size: 11px;
   opacity: 0.75;
+  margin-top: 3px;
 }
 .idx-pill {
+  display: inline-block;
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 11px;
   border: 1px solid var(--border);
+  white-space: nowrap;
 }
 .members-box {
   margin-top: 18px;
