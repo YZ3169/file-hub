@@ -1704,4 +1704,102 @@ class KbAndRagIntegrationTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    @DisplayName("知识库在线新建文档自动绑定入库，且通过文件库原地编辑后自动触发知识库重索引")
+    void kbCreateTextDocumentAndFileEditSyncReindex() throws Exception {
+        AuthResponse owner = registerOrLogin("kb_doc_owner");
+        AuthResponse viewer = registerOrLogin("kb_doc_viewer");
+
+        MvcResult kbRes = mvc.perform(post("/api/kb")
+                        .header("Authorization", "Bearer " + owner.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"在线新建测试库\",\"description\":\"测试在线新建与联动重索引\",\"spaceType\":\"TEAM\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        String kbId = objectMapper.readTree(kbRes.getResponse().getContentAsString())
+                .path("data").path("kbId").asText();
+
+        mvc.perform(post("/api/kb/" + kbId + "/members")
+                        .header("Authorization", "Bearer " + owner.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new UpsertMemberRequest(viewer.user().username(), "VIEWER"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+
+        // 1. VIEWER 无写入权限，禁止新建
+        mvc.perform(post("/api/kb/" + kbId + "/files/text")
+                        .header("Authorization", "Bearer " + viewer.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fileName\":\"blocked.md\",\"dir\":\"\",\"content\":\"nope\"}"))
+                .andExpect(status().isForbidden());
+
+        // 2. 空内容拒绝入库（43013），且不产生脏文件
+        mvc.perform(post("/api/kb/" + kbId + "/files/text")
+                        .header("Authorization", "Bearer " + owner.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fileName\":\"empty.md\",\"dir\":\"\",\"content\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(43013));
+
+        // 3. 不支持的格式拒绝在线新建（43009）
+        mvc.perform(post("/api/kb/" + kbId + "/files/text")
+                        .header("Authorization", "Bearer " + owner.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fileName\":\"deck.pptx\",\"dir\":\"\",\"content\":\"binary\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(43009));
+
+        // 4. 所有者在知识库内新建文档，自动落盘并绑定入库
+        MvcResult createRes = mvc.perform(post("/api/kb/" + kbId + "/files/text")
+                        .header("Authorization", "Bearer " + owner.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fileName\":\"wiki.md\",\"dir\":\"kb-notes\",\"content\":\"# 团队规范\\n\\n第一版\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.fileName").value("wiki.md"))
+                .andExpect(jsonPath("$.data.relativePath").value("kb-notes/wiki.md"))
+                .andReturn();
+        JsonNode created = objectMapper.readTree(createRes.getResponse().getContentAsString()).path("data");
+        String fileId = created.path("fileId").asText();
+        String hashV1 = created.path("fileHash").asText();
+
+        mvc.perform(get("/api/kb/" + kbId + "/files")
+                        .header("Authorization", "Bearer " + owner.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].fileId").value(fileId))
+                .andExpect(jsonPath("$.data[0].textEditable").value(true));
+
+        // 同名默认拒绝覆盖（10009）
+        mvc.perform(post("/api/kb/" + kbId + "/files/text")
+                        .header("Authorization", "Bearer " + owner.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fileName\":\"wiki.md\",\"dir\":\"kb-notes\",\"content\":\"duplicate\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(10009));
+
+        // 5. 通过普通文件库接口原地编辑该文件，知识库绑定哈希同步更新并入队重索引事件
+        MvcResult saveRes = mvc.perform(put("/api/file/" + fileId + "/text")
+                        .header("Authorization", "Bearer " + owner.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"# 团队规范\\n\\n第二版更新\",\"expectedFileHash\":\"" + hashV1 + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        String hashV2 = objectMapper.readTree(saveRes.getResponse().getContentAsString())
+                .path("data").path("fileHash").asText();
+        assertNotEquals(hashV1, hashV2);
+
+        KbFileBinding binding = bindingMapper.findByKbAndFile(kbId, fileId);
+        assertNotNull(binding);
+        assertEquals(hashV2, binding.getFileHash());
+        List<RagOutboxEvent> pendingUpserts = outboxMapper.findDuePending(java.time.LocalDateTime.now().plusMinutes(1), 50)
+                .stream()
+                .filter(e -> kbId.equals(e.getKbId()) && fileId.equals(e.getFileId())
+                        && RagOutboxEvent.TYPE_BINDING_UPSERT.equals(e.getEventType())
+                        && hashV2.equals(e.getFileHash()))
+                .toList();
+        assertFalse(pendingUpserts.isEmpty());
+    }
 }

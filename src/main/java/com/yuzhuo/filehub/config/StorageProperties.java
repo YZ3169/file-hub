@@ -40,6 +40,9 @@ public class StorageProperties {
     /** 单次流式上传（WebDAV PUT / 桌面目录同步）大小上限，默认 2GB */
     private long maxStreamUploadBytes = 2L * 1024 * 1024 * 1024;
 
+    /** 在线新建与文本编辑允许的单文件最大字节数，默认 5MB */
+    private long maxTextEditBytes = 5L * 1024 * 1024;
+
     /** 成品对象存储后端配置：local（默认，本地磁盘）| s3 */
     private Storage storage = new Storage();
 

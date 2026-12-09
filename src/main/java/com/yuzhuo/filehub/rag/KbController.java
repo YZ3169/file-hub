@@ -6,6 +6,7 @@ import com.yuzhuo.filehub.auth.UserPrincipal;
 import com.yuzhuo.filehub.common.BizException;
 import com.yuzhuo.filehub.common.Result;
 import com.yuzhuo.filehub.controller.FileStreamResponder;
+import com.yuzhuo.filehub.dto.CreateTextFileRequest;
 import com.yuzhuo.filehub.dto.DownloadTicketResponse;
 import com.yuzhuo.filehub.dto.FileVO;
 import com.yuzhuo.filehub.entity.FileInfo;
@@ -289,6 +290,18 @@ public class KbController {
             audit(user, "KB_OVERWRITE", "FILE", fileId, "kbId=" + kbId + " name=" + vo.fileName(), request);
             return Result.ok(vo);
         }
+    }
+
+    @PostMapping("/{kbId}/files/text")
+    public Result<FileVO> createText(@PathVariable("kbId") String kbId,
+                                     @RequestBody @Valid CreateTextFileRequest req,
+                                     @AuthenticationPrincipal UserPrincipal user,
+                                     HttpServletRequest request) {
+        requireRagEnabled();
+        FileVO vo = editGrantService.createTextFile(
+                kbId, req.fileName(), req.dir(), req.content(), Boolean.TRUE.equals(req.overwrite()), user);
+        audit(user, "KB_CREATE_TEXT", "FILE", vo.fileId(), "kbId=" + kbId + " name=" + vo.fileName(), request);
+        return Result.ok(vo);
     }
 
     @PutMapping("/{kbId}/files/{fileId}/text")

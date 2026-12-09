@@ -20,7 +20,9 @@ import com.yuzhuo.filehub.mapper.FileInfoMapper;
 import com.yuzhuo.filehub.rag.FileLifecycleEvent;
 import com.yuzhuo.filehub.storage.LocalDiskStorage;
 import com.yuzhuo.filehub.storage.StorageBackend;
+import com.yuzhuo.filehub.util.FileMediaTypeResolver;
 import com.yuzhuo.filehub.util.HashUtil;
+import com.yuzhuo.filehub.util.PathUtil;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,9 +31,11 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
@@ -1165,12 +1169,70 @@ public class FileStorageService {
      * 若同路径已有文件，新文件落盘后替换旧逻辑记录。
      */
     public FileVO storeStream(String fileName, String relativePath, InputStream in, UserPrincipal user) {
+        return storeStreamInternal(fileName, relativePath, in, user, true);
+    }
+
+    /**
+     * 在线新建文本文档并直接落盘到目标目录。
+     *
+     * <p>{@code overwrite=false}（默认）时若目标目录已存在同名文件，先快检并在用户行锁事务内
+     * 再次原子校验，避免误覆盖；用户确认后传 {@code overwrite=true} 才会替换同名旧记录。</p>
+     */
+    public FileVO createTextFile(String fileName, String dir, String content, boolean overwrite, UserPrincipal user) {
+        String cleanName = PathUtil.requireSafeName(fileName);
+        String cleanDir = PathUtil.normalizeDir(dir);
+        if (!FileMediaTypeResolver.isTextEditable(cleanName)) {
+            throw new BizException(43009, "暂不支持在线新建该格式，请使用文本、Markdown 或代码类扩展名");
+        }
+        String text = content == null ? "" : content;
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > props.getMaxTextEditBytes()) {
+            throw new BizException(43010, "在线文档内容超过允许编辑的大小上限");
+        }
+        String relativePath = PathUtil.toFileRelativePath(cleanDir, cleanName);
+        return storeStreamInternal(cleanName, relativePath, new ByteArrayInputStream(bytes), user, overwrite);
+    }
+
+    /**
+     * 文件库在线原地保存纯文本文档。仅允许文件所有者或管理员操作，支持乐观锁与知识库联动重索引。
+     */
+    public FileVO saveTextFile(String fileId, String content, String expectedFileHash, UserPrincipal user) {
+        FileInfo info = requireInfo(fileId, user);
+        if (info.getStatus() != FileInfo.STATUS_DONE) {
+            throw new BizException(10005, "文件不存在或状态不允许编辑：" + fileId);
+        }
+        if (!FileMediaTypeResolver.isTextEditable(info.getFileName())) {
+            throw new BizException(43009, "该文件格式不支持在线文本编辑");
+        }
+        String text = content == null ? "" : content;
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > props.getMaxTextEditBytes()) {
+            throw new BizException(43010, "在线文本内容超过允许编辑的大小上限");
+        }
+        return overwriteContentInPlace(
+                fileId,
+                new ByteArrayInputStream(bytes),
+                user,
+                expectedFileHash,
+                () -> requireInfo(fileId, user),
+                props.getMaxTextEditBytes(),
+                false);
+    }
+
+    private FileVO storeStreamInternal(String fileName, String relativePath, InputStream in,
+                                       UserPrincipal user, boolean overwrite) {
         String tempId = UUID.randomUUID().toString();
         Path merged = null;
         try {
+            String rel = relativePath == null ? "" : relativePath;
             // 先查同路径旧文件与可用额度，流式写入过程中实时截断超限请求，避免打满临时磁盘
-            List<FileInfo> existingSamePath = findByExactPath(user.id(), fileName, relativePath);
-            long existingReplacedBytes = existingSamePath.stream().mapToLong(FileInfo::getFileSize).sum();
+            List<FileInfo> existingSamePath = findByExactPath(user.id(), fileName, rel);
+            if (!overwrite && !existingSamePath.isEmpty()) {
+                throw new BizException(10009, "当前目录已存在同名文件：" + fileName);
+            }
+            long existingReplacedBytes = overwrite
+                    ? existingSamePath.stream().mapToLong(FileInfo::getFileSize).sum()
+                    : 0L;
 
             long maxStream = props.getMaxStreamUploadBytes() > 0
                     ? props.getMaxStreamUploadBytes()
@@ -1214,7 +1276,6 @@ public class FileStorageService {
             int chunkTotal = calcChunkTotal(finalSize, chunkSize);
             String newFileId = UUID.randomUUID().toString();
             LocalDateTime now = LocalDateTime.now();
-            String rel = relativePath == null ? "" : relativePath;
             List<FileInfo> deletedOlds = new ArrayList<>();
 
             FileInfo inserted = locks.write(contentKey(hash, finalSize), () ->
@@ -1250,14 +1311,21 @@ public class FileStorageService {
                         row.setCreateTime(now);
                         row.setUpdateTime(now);
                         try {
-                            // 在同一用户行锁事务内重新定位并删除旧记录，再汇总配额并插入新记录；
-                            // 失败时整个事务回滚，旧记录保留，刚上传的新物理文件立即清理。
+                            // 在同一用户行锁事务内重新定位同名文件（不覆盖时原子拒绝，覆盖时删除旧记录），
+                            // 再汇总配额并插入新记录；失败时整个事务回滚，刚上传的新物理文件立即清理。
                             replaceAndAllocate(
                                     user,
                                     finalSize,
                                     () -> {
                                         deletedOlds.clear();
-                                        for (FileInfo old : findByExactPath(user.id(), fileName, rel)) {
+                                        List<FileInfo> currentSamePath = findByExactPath(user.id(), fileName, rel);
+                                        if (!overwrite) {
+                                            if (!currentSamePath.isEmpty()) {
+                                                throw new BizException(10009, "当前目录已存在同名文件：" + fileName);
+                                            }
+                                            return;
+                                        }
+                                        for (FileInfo old : currentSamePath) {
                                             if (fileInfoMapper.deleteDoneByIdAndPath(
                                                     old.getId(), user.id(), fileName, rel) > 0) {
                                                 deletedOlds.add(old);

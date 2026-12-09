@@ -93,6 +93,7 @@ const requestReason = ref('')
 // 原文预览与在线编辑
 const previewTarget = ref(null)
 const editorTarget = ref(null)
+const creatingDoc = ref(false)
 const overwriteInput = ref(null)
 const overwriteTargetFile = ref(null)
 const kbUploadInput = ref(null)
@@ -113,6 +114,12 @@ const searchMode = ref('')
 const searching = ref(false)
 
 const selectedKb = computed(() => kbs.value.find((k) => k.kbId === selectedKbId.value) || null)
+const previewEditableFile = computed(() => {
+  const target = previewTarget.value
+  if (!target?.file?.fileId || !target.kbId || target.kbId !== selectedKbId.value) return null
+  const found = kbFiles.value.find((item) => item.fileId === target.file.fileId)
+  return found && found.canEdit && found.textEditable ? found : null
+})
 const canWriteSelectedKb = computed(
   () => selectedKb.value && ['ADMIN', 'EDITOR'].includes(selectedKb.value.myRole),
 )
@@ -623,6 +630,19 @@ function triggerOverwrite(file) {
 
 function triggerKbUpload() {
   kbUploadInput.value?.click()
+}
+
+function openEditorFromPreview() {
+  const editable = previewEditableFile.value
+  previewTarget.value = null
+  if (editable) {
+    editorTarget.value = editable
+  }
+}
+
+async function onKbEditorSaved() {
+  await loadKbs()
+  await loadSelectedKbDetails()
 }
 
 function onKbUploadPicked(event) {
@@ -1217,6 +1237,15 @@ onBeforeUnmount(() => {
             <div class="docs-actions">
               <button
                 v-if="canWriteSelectedKb"
+                class="btn btn-ghost btn-sm"
+                type="button"
+                data-testid="kb-new-doc-btn"
+                @click="creatingDoc = true"
+              >
+                <BaseIcon name="file-plus" :size="14" /> 新建文档
+              </button>
+              <button
+                v-if="canWriteSelectedKb"
                 class="btn btn-primary btn-sm"
                 type="button"
                 data-testid="kb-upload-doc-btn"
@@ -1542,16 +1571,25 @@ onBeforeUnmount(() => {
       :file="previewTarget.file"
       :direct-url="previewTarget.directUrl"
       :initial-page="previewTarget.pageNo"
+      :editable="Boolean(previewEditableFile)"
+      @edit="openEditorFromPreview"
       @close="previewTarget = null"
       @download="downloadPreviewTarget"
     />
 
     <FileTextEditorDialog
-      v-if="editorTarget && selectedKb"
+      v-if="(editorTarget || creatingDoc) && selectedKb"
+      :mode="creatingDoc ? 'create' : 'edit'"
       :kb-id="selectedKb.kbId"
-      :file="editorTarget"
-      @close="editorTarget = null"
-      @saved="loadSelectedKbDetails"
+      :kb-name="selectedKb.name"
+      :file="creatingDoc ? null : editorTarget"
+      @close="
+        () => {
+          editorTarget = null
+          creatingDoc = false
+        }
+      "
+      @saved="onKbEditorSaved"
     />
   </div>
 </template>

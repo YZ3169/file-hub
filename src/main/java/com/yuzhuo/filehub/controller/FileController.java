@@ -8,11 +8,13 @@ import com.yuzhuo.filehub.common.Result;
 import com.yuzhuo.filehub.config.StorageProperties;
 import com.yuzhuo.filehub.config.ShareProperties;
 import com.yuzhuo.filehub.dto.CheckResponse;
+import com.yuzhuo.filehub.dto.CreateTextFileRequest;
 import com.yuzhuo.filehub.dto.DownloadTicketResponse;
 import com.yuzhuo.filehub.dto.FileVO;
 import com.yuzhuo.filehub.dto.InitUploadRequest;
 import com.yuzhuo.filehub.dto.InitUploadResponse;
 import com.yuzhuo.filehub.dto.PageResponse;
+import com.yuzhuo.filehub.dto.SaveTextFileRequest;
 import com.yuzhuo.filehub.dto.StatsResponse;
 import com.yuzhuo.filehub.dto.UploadStatusResponse;
 import com.yuzhuo.filehub.entity.FileInfo;
@@ -20,6 +22,7 @@ import com.yuzhuo.filehub.rag.RagProperties;
 import com.yuzhuo.filehub.service.AuditService;
 import com.yuzhuo.filehub.service.FileStorageService;
 import com.yuzhuo.filehub.storage.StorageBackend;
+import com.yuzhuo.filehub.util.FileMediaTypeResolver;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -36,6 +39,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -46,6 +50,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -86,17 +91,44 @@ public class FileController {
     @Value("${file-hub.desktop:false}")
     private boolean desktop;
 
-    /** 前端启动时读一次，拿到分片大小、存储后端标识及 RAG 开关 */
+    /** 前端启动时读一次，拿到分片大小、存储后端标识及 RAG / 在线编辑开关 */
     @GetMapping("/config")
     public Result<Map<String, Object>> config() {
-        return Result.ok(Map.of(
-                "chunkSize", props.getChunkSize(),
-                "backend", storageBackend.backendName(),
-                "desktop", desktop,
-                "shareRequireAuth", shareProperties.isRequireAuth(),
-                "ragEnabled", ragProperties != null && ragProperties.isEnabled(),
-                "ragMaxIndexFileBytes", ragProperties != null ? ragProperties.getMaxIndexFileBytes() : 52428800L,
-                "ragAllowedExtensions", ragProperties != null ? ragProperties.getAllowedExtensions() : List.of()));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("chunkSize", props.getChunkSize());
+        body.put("backend", storageBackend.backendName());
+        body.put("desktop", desktop);
+        body.put("shareRequireAuth", shareProperties.isRequireAuth());
+        body.put("maxTextEditBytes", props.getMaxTextEditBytes());
+        body.put("textEditableExtensions", FileMediaTypeResolver.textEditableExtensions());
+        body.put("ragEnabled", ragProperties != null && ragProperties.isEnabled());
+        body.put("ragMaxIndexFileBytes", ragProperties != null ? ragProperties.getMaxIndexFileBytes() : 52428800L);
+        body.put("ragAllowedExtensions", ragProperties != null ? ragProperties.getAllowedExtensions() : List.of());
+        return Result.ok(body);
+    }
+
+    /** 在线新建文本文档并直接保存到目标目录 */
+    @PostMapping("/text")
+    public Result<FileVO> createText(@RequestBody @Valid CreateTextFileRequest req,
+                                     @AuthenticationPrincipal UserPrincipal user,
+                                     HttpServletRequest request) {
+        FileVO vo = service.createTextFile(
+                req.fileName(), req.dir(), req.content(), Boolean.TRUE.equals(req.overwrite()), user);
+        audit(user, "CREATE_TEXT", "FILE", vo.fileId(),
+                vo.relativePath() == null || vo.relativePath().isEmpty() ? vo.fileName() : vo.relativePath(),
+                request);
+        return Result.ok(vo);
+    }
+
+    /** 在线原地编辑并保存已有文本文档（若已绑定知识库将自动触发重索引） */
+    @PutMapping("/{fileId}/text")
+    public Result<FileVO> saveText(@PathVariable("fileId") String fileId,
+                                   @RequestBody @Valid SaveTextFileRequest req,
+                                   @AuthenticationPrincipal UserPrincipal user,
+                                   HttpServletRequest request) {
+        FileVO vo = service.saveTextFile(fileId, req.content(), req.expectedFileHash(), user);
+        audit(user, "EDIT_TEXT", "FILE", fileId, vo.fileName(), request);
+        return Result.ok(vo);
     }
 
     /** 秒传预检 */

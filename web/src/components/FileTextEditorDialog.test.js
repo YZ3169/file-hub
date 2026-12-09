@@ -2,8 +2,12 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/api', () => ({
+  createDownloadTicket: vi.fn(),
+  createFileText: vi.fn(),
+  createKbFileText: vi.fn(),
   createKbPreviewTicket: vi.fn(),
   fetchTextPreview: vi.fn(),
+  saveFileText: vi.fn(),
   saveKbFileText: vi.fn(),
 }))
 
@@ -11,7 +15,15 @@ vi.mock('../stores/uploader', () => ({
   toast: vi.fn(),
 }))
 
-import { createKbPreviewTicket, fetchTextPreview, saveKbFileText } from '../lib/api'
+import {
+  createDownloadTicket,
+  createFileText,
+  createKbFileText,
+  createKbPreviewTicket,
+  fetchTextPreview,
+  saveFileText,
+  saveKbFileText,
+} from '../lib/api'
 import { clearSession, setSession } from '../lib/auth'
 import FileTextEditorDialog from './FileTextEditorDialog.vue'
 
@@ -24,8 +36,12 @@ describe('FileTextEditorDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     clearSession({ notify: false })
+    createDownloadTicket.mockResolvedValue({ url: '/api/file/f-1/download?ticket=tk' })
+    createFileText.mockResolvedValue({ fileId: 'f-new', fileName: 'draft.md' })
+    createKbFileText.mockResolvedValue({ fileId: 'f-kb-new', fileName: 'wiki.md' })
     createKbPreviewTicket.mockResolvedValue({ url: '/api/kb/kb-1/files/f-1/preview?ticket=tk' })
     fetchTextPreview.mockResolvedValue({ text: 'hello world', truncated: false, totalSize: 11 })
+    saveFileText.mockResolvedValue({ fileId: 'f-1' })
     saveKbFileText.mockResolvedValue({})
   })
 
@@ -271,6 +287,115 @@ describe('FileTextEditorDialog', () => {
     expect(confirmSpy).toHaveBeenCalledTimes(1)
     expect(wrapper.get('[data-testid="kb-text-editor-input"]').element.value).toBe('server v3')
     confirmSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('文件库编辑模式支持加载与原地保存，并支持 Ctrl+S 快捷保存', async () => {
+    setSession({ token: 'tok-file', user: { id: 1, username: 'alice', role: 'USER' } })
+    fetchTextPreview.mockResolvedValue({
+      text: '# 原文档',
+      truncated: false,
+      totalSize: 11,
+      etag: 'file-etag-1',
+    })
+
+    const wrapper = mount(FileTextEditorDialog, {
+      props: {
+        mode: 'edit',
+        file: { fileId: 'f-9', fileName: 'readme.md', fileSize: 11 },
+      },
+    })
+    await flushPromises()
+
+    expect(fetchTextPreview).toHaveBeenCalledWith(
+      '/api/file/f-9/download?inline=true',
+      5 * 1024 * 1024,
+      expect.objectContaining({ auth: true, forEditing: true }),
+    )
+    expect(wrapper.find('[data-testid="editor-markdown-preview"] h1').text()).toBe('原文档')
+
+    await wrapper.get('[data-testid="kb-text-editor-input"]').setValue('# 新标题\n\n正文')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+
+    expect(saveFileText).toHaveBeenCalledWith('f-9', '# 新标题\n\n正文', 'file-etag-1')
+    expect(wrapper.emitted('saved')).toBeTruthy()
+    expect(wrapper.emitted('close')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('文件库新建模式自动补齐后缀、处理同名冲突覆盖与实时 Markdown 预览', async () => {
+    const dupErr = Object.assign(new Error('当前目录已存在同名文件：周报.md'), { code: 10009 })
+    createFileText.mockRejectedValueOnce(dupErr)
+
+    const wrapper = mount(FileTextEditorDialog, {
+      props: {
+        mode: 'create',
+        initialDir: 'docs/2026',
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="text-editor-filename"]').setValue('周报')
+    await wrapper
+      .get('[data-testid="kb-text-editor-input"]')
+      .setValue('# 第12周\n\n<script>alert(1)</script>')
+    expect(wrapper.find('[data-testid="editor-markdown-preview"] h1').text()).toBe('第12周')
+    expect(wrapper.find('[data-testid="editor-markdown-preview"] script').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="kb-text-editor-save"]').trigger('click')
+    await flushPromises()
+
+    expect(createFileText).toHaveBeenCalledWith({
+      fileName: '周报.md',
+      dir: 'docs/2026',
+      content: '# 第12周\n\n<script>alert(1)</script>',
+      overwrite: false,
+    })
+    expect(wrapper.find('[data-testid="text-editor-overwrite"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="text-editor-overwrite"]').trigger('click')
+    await flushPromises()
+
+    expect(createFileText).toHaveBeenLastCalledWith({
+      fileName: '周报.md',
+      dir: 'docs/2026',
+      content: '# 第12周\n\n<script>alert(1)</script>',
+      overwrite: true,
+    })
+    expect(wrapper.emitted('saved')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('知识库新建模式拦截空内容，填写后调用 createKbFileText 保存并入库', async () => {
+    const wrapper = mount(FileTextEditorDialog, {
+      props: {
+        mode: 'create',
+        kbId: 'kb-9',
+        kbName: '研发手册',
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="text-editor-filename"]').setValue('deploy')
+    await wrapper.get('[data-testid="ext-chip-txt"]').trigger('click')
+    await wrapper.get('[data-testid="kb-text-editor-save"]').trigger('click')
+    await flushPromises()
+
+    expect(createKbFileText).not.toHaveBeenCalled()
+    expect(wrapper.get('[role="alert"]').text()).toContain('空文档不参与知识库索引')
+
+    await wrapper.get('[data-testid="kb-text-editor-input"]').setValue('部署步骤一')
+    await wrapper.get('[data-testid="kb-text-editor-save"]').trigger('click')
+    await flushPromises()
+
+    expect(createKbFileText).toHaveBeenCalledWith('kb-9', {
+      fileName: 'deploy.txt',
+      dir: '',
+      content: '部署步骤一',
+      overwrite: false,
+    })
+    expect(wrapper.emitted('saved')).toBeTruthy()
     wrapper.unmount()
   })
 })

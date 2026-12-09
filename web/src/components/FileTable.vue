@@ -6,6 +6,7 @@ import SharesPanel from './SharesPanel.vue'
 import DownloadPanel from './DownloadPanel.vue'
 import FileDetailsDialog from './FileDetailsDialog.vue'
 import FilePreviewDialog from './FilePreviewDialog.vue'
+import FileTextEditorDialog from './FileTextEditorDialog.vue'
 import TrashPanel from './TrashPanel.vue'
 import MoveDialog from './MoveDialog.vue'
 import AddToKbDialog from './AddToKbDialog.vue'
@@ -26,6 +27,7 @@ import {
   updateFileQuery,
 } from '../stores/uploader'
 import { formatBytes, formatDate, shortHash } from '../lib/format'
+import { DEFAULT_MAX_TEXT_EDIT_BYTES, isTextEditableFile } from '../lib/textFiles'
 
 const keyword = ref(state.filePage.keyword)
 const sort = ref(state.filePage.sort)
@@ -35,6 +37,7 @@ const shareFile = ref(null)
 const showShares = ref(false)
 const detailsFile = ref(null)
 const previewFile = ref(null)
+const editorState = ref(null)
 const showTrash = ref(false)
 const moveTarget = ref(null)
 const kbBindTarget = ref(null)
@@ -111,6 +114,43 @@ async function refresh() {
   const loader =
     viewMode.value === 'tree' && refreshTree ? refreshTree(state.currentDir || '') : refreshFiles()
   await Promise.all([loader, refreshStats()])
+}
+
+function canEditFile(file) {
+  return (
+    Boolean(file) &&
+    file.status === 1 &&
+    isTextEditableFile(file.fileName, state.config?.textEditableExtensions)
+  )
+}
+
+function openCreateDoc() {
+  editorState.value = {
+    mode: 'create',
+    initialDir: viewMode.value === 'tree' ? state.currentDir || '' : '',
+    file: null,
+  }
+}
+
+function openEditFile(file) {
+  if (!canEditFile(file)) return
+  editorState.value = {
+    mode: 'edit',
+    initialDir: '',
+    file,
+  }
+}
+
+function openEditFromPreview(file) {
+  const target = file || previewFile.value
+  previewFile.value = null
+  if (target) {
+    openEditFile(target)
+  }
+}
+
+async function onEditorSaved() {
+  await refresh()
 }
 
 function isSelected(fileId) {
@@ -359,6 +399,15 @@ function preparingDownload(fileId) {
             目录
           </button>
         </div>
+        <button
+          class="btn btn-primary btn-sm"
+          type="button"
+          data-testid="new-doc-button"
+          @click="openCreateDoc"
+        >
+          <BaseIcon name="file-plus" :size="14" />
+          新建文档
+        </button>
         <button
           class="btn btn-ghost btn-sm"
           type="button"
@@ -625,6 +674,17 @@ function preparingDownload(fileId) {
                     @click="previewFile = file"
                   >
                     <BaseIcon name="eye" :size="15" />
+                  </button>
+                  <button
+                    v-if="canEditFile(file)"
+                    class="icon-link"
+                    type="button"
+                    title="在线编辑"
+                    :aria-label="`编辑 ${file.relativePath || file.fileName}`"
+                    data-testid="edit-file-button"
+                    @click="openEditFile(file)"
+                  >
+                    <BaseIcon name="edit" :size="15" />
                   </button>
                   <button
                     v-if="file.status === 1"
@@ -896,6 +956,17 @@ function preparingDownload(fileId) {
                     <BaseIcon name="eye" :size="15" />
                   </button>
                   <button
+                    v-if="canEditFile(file)"
+                    class="icon-link"
+                    type="button"
+                    title="在线编辑"
+                    :aria-label="`编辑 ${file.relativePath || file.fileName}`"
+                    data-testid="edit-file-button"
+                    @click="openEditFile(file)"
+                  >
+                    <BaseIcon name="edit" :size="15" />
+                  </button>
+                  <button
                     v-if="file.status === 1"
                     class="icon-link"
                     type="button"
@@ -954,9 +1025,21 @@ function preparingDownload(fileId) {
     v-if="previewFile"
     :file="previewFile"
     :items="previewableFiles"
+    :editable="canEditFile(previewFile)"
     @select="previewFile = $event"
+    @edit="openEditFromPreview"
     @close="previewFile = null"
     @download="downloadFile(previewFile)"
+  />
+  <FileTextEditorDialog
+    v-if="editorState"
+    :mode="editorState.mode"
+    :file="editorState.file"
+    :initial-dir="editorState.initialDir"
+    :max-bytes="state.config?.maxTextEditBytes || DEFAULT_MAX_TEXT_EDIT_BYTES"
+    :allowed-extensions="state.config?.textEditableExtensions"
+    @close="editorState = null"
+    @saved="onEditorSaved"
   />
   <TrashPanel v-if="showTrash" @close="showTrash = false" />
   <MoveDialog v-if="moveTarget" v-bind="moveTarget" @close="moveTarget = null" />

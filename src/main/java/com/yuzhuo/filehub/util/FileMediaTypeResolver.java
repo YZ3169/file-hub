@@ -4,6 +4,7 @@ import com.yuzhuo.filehub.common.BizException;
 import org.springframework.http.MediaType;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -60,7 +61,7 @@ public final class FileMediaTypeResolver {
     public static MediaType resolveForInline(String fileName) {
         String ext = extension(fileName);
         if (ext.isEmpty()) {
-            return MediaType.APPLICATION_OCTET_STREAM;
+            return isSpecialTextName(fileName) ? TEXT_PLAIN_UTF8 : MediaType.APPLICATION_OCTET_STREAM;
         }
         MediaType mapped = SAFE_MEDIA_TYPES.get(ext);
         if (mapped != null) {
@@ -70,6 +71,22 @@ public final class FileMediaTypeResolver {
             return TEXT_PLAIN_UTF8;
         }
         return MediaType.APPLICATION_OCTET_STREAM;
+    }
+
+    /** 是否属于允许在「我的文件」在线新建与纯文本编辑的格式 */
+    public static boolean isTextEditable(String fileName) {
+        if (fileName == null || fileName.isBlank()) {
+            return false;
+        }
+        String ext = extension(fileName);
+        if (ext.isEmpty()) {
+            return isSpecialTextName(fileName.trim());
+        }
+        return TEXT_EXTENSIONS.contains(ext);
+    }
+
+    public static List<String> textEditableExtensions() {
+        return TEXT_EXTENSIONS.stream().sorted().toList();
     }
 
     public static boolean isSafeInline(String fileName) {

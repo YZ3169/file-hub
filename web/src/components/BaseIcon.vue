@@ -99,6 +99,13 @@ const paths = {
   ],
   list: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3 6h.01', 'M3 12h.01', 'M3 18h.01'],
   edit: ['M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z', 'm15 5 4 4'],
+  'file-plus': [
+    'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z',
+    'M14 2v6h6',
+    'M12 18v-6',
+    'M9 15h6',
+  ],
+  columns: ['M12 3v18', 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z'],
 }
 
 const iconPaths = computed(() => paths[props.name] || paths.file)

@@ -4,6 +4,7 @@ import { ApiError } from '../lib/api'
 import { auth, clearSession, onUnauthorized, setSession } from '../lib/auth'
 import { formatBytes } from '../lib/format'
 import { Sha256 } from '../lib/sha256'
+import { DEFAULT_MAX_TEXT_EDIT_BYTES, DEFAULT_TEXT_EDITABLE_EXTENSIONS } from '../lib/textFiles'
 import { relativePathOf } from '../lib/uploadFiles'
 import {
   fingerprintOf,
@@ -103,6 +104,8 @@ export const state = reactive({
     chunkSize: 5 * 1024 * 1024,
     backend: '',
     desktop: false,
+    maxTextEditBytes: DEFAULT_MAX_TEXT_EDIT_BYTES,
+    textEditableExtensions: DEFAULT_TEXT_EDITABLE_EXTENSIONS,
     ragEnabled: false,
     ragMaxIndexFileBytes: DEFAULT_RAG_MAX_INDEX_BYTES,
     ragAllowedExtensions: DEFAULT_RAG_ALLOWED_EXTENSIONS,

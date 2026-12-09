@@ -160,4 +160,19 @@ describe('FilePreviewDialog', () => {
     )
     w2.unmount()
   })
+
+  it('editable 为 true 且预览文本文件时展示在线编辑入口并触发 edit 事件', async () => {
+    fetchTextPreview.mockResolvedValue({ text: '# hello', truncated: false, totalSize: 7 })
+    const doc = { fileId: 'f-md-edit', fileName: 'note.md', fileSize: 7 }
+    const wrapper = mount(FilePreviewDialog, {
+      props: { file: doc, editable: true },
+    })
+    await flushPromises()
+
+    const editBtn = wrapper.find('[data-testid="preview-edit-button"]')
+    expect(editBtn.exists()).toBe(true)
+    await editBtn.trigger('click')
+    expect(wrapper.emitted('edit')?.[0]).toEqual([doc])
+    wrapper.unmount()
+  })
 })

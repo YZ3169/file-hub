@@ -345,6 +345,23 @@ export const createZipTicket = ({ fileIds = null, folderPath = null } = {}) =>
 export const createDownloadTicket = (fileId) =>
   request(`/api/file/${encodeURIComponent(fileId)}/download-ticket`)
 
+export const createFileText = ({ fileName, dir = '', content = '', overwrite = false }) =>
+  request('/api/file/text', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileName, dir, content, overwrite: Boolean(overwrite) }),
+  })
+
+export const saveFileText = (fileId, content, expectedFileHash = null) =>
+  request(`/api/file/${encodeURIComponent(fileId)}/text`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      content,
+      ...(expectedFileHash ? { expectedFileHash } : {}),
+    }),
+  })
+
 /** 抓取文本预览切片（最多 2MB，避免大日志文件把浏览器内存撑爆） */
 export async function fetchTextPreview(url, maxBytes = 2 * 1024 * 1024, options = {}) {
   const { auth: withAuth = false, signal = undefined, fileSize = null } = options
@@ -687,6 +704,13 @@ export const saveKbFileText = (kbId, fileId, content, expectedFileHash = null) =
       content,
       ...(expectedFileHash ? { expectedFileHash } : {}),
     }),
+  })
+
+export const createKbFileText = (kbId, { fileName, dir = '', content = '', overwrite = false }) =>
+  request(`/api/kb/${encodeURIComponent(kbId)}/files/text`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileName, dir, content, overwrite: Boolean(overwrite) }),
   })
 
 export const getRagHealth = () => request('/api/rag/health', { timeout: 5_000 })

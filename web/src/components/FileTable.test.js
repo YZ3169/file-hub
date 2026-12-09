@@ -71,6 +71,13 @@ vi.mock('../lib/api', () => ({
   emptyTrash: vi.fn(() => Promise.resolve()),
   deleteFile: vi.fn(() => Promise.resolve()),
   createDownloadTicket: vi.fn(() => Promise.resolve({ url: '/api/file/f-1/download?ticket=t' })),
+  createFileText: vi.fn(() => Promise.resolve({ fileId: 'f-created', fileName: 'new.md' })),
+  saveFileText: vi.fn(() => Promise.resolve({ fileId: 'f-1' })),
+  createKbFileText: vi.fn(() => Promise.resolve({ fileId: 'f-kb', fileName: 'kb.md' })),
+  createKbPreviewTicket: vi.fn(() =>
+    Promise.resolve({ url: '/api/kb/kb-1/files/f-1/content?ticket=t' }),
+  ),
+  saveKbFileText: vi.fn(() => Promise.resolve({})),
   fetchTextPreview: vi.fn(() => Promise.resolve({ text: 'hello', truncated: false, totalSize: 5 })),
 }))
 
@@ -418,5 +425,34 @@ describe('FileTable', () => {
     await fileRows[0].trigger('dragstart')
     await wrapper.findAll('.crumb-btn')[0].trigger('drop')
     expect(batchMove).toHaveBeenCalledWith(['f-1', 'f-2'], '')
+  })
+
+  it('文件库展示新建文档与文本文件在线编辑入口，非文本文件不显示编辑按钮', async () => {
+    state.files = [
+      file({ fileId: 'f-md', fileName: 'guide.md' }),
+      file({ fileId: 'f-bin', fileName: 'archive.zip' }),
+    ]
+    state.filePage.total = 2
+    const wrapper = mount(FileTable, {
+      global: {
+        stubs: {
+          FileTextEditorDialog: {
+            props: ['mode', 'file', 'initialDir'],
+            template:
+              '<div data-testid="editor-stub" :data-mode="mode" :data-file="file?.fileName || \'\'" />',
+          },
+        },
+      },
+    })
+
+    const editBtns = wrapper.findAll('[data-testid="edit-file-button"]')
+    expect(editBtns).toHaveLength(1)
+
+    await wrapper.find('[data-testid="new-doc-button"]').trigger('click')
+    expect(wrapper.find('[data-testid="editor-stub"]').attributes('data-mode')).toBe('create')
+
+    await editBtns[0].trigger('click')
+    expect(wrapper.find('[data-testid="editor-stub"]').attributes('data-mode')).toBe('edit')
+    expect(wrapper.find('[data-testid="editor-stub"]').attributes('data-file')).toBe('guide.md')
   })
 })

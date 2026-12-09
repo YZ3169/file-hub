@@ -8,6 +8,7 @@ import com.yuzhuo.filehub.dto.FileVO;
 import com.yuzhuo.filehub.entity.FileInfo;
 import com.yuzhuo.filehub.entity.UserAccount;
 import com.yuzhuo.filehub.mapper.UserAccountMapper;
+import com.yuzhuo.filehub.rag.dto.BindFilesRequest;
 import com.yuzhuo.filehub.rag.dto.CreateEditGrantRequest;
 import com.yuzhuo.filehub.rag.dto.EditGrantRequest;
 import com.yuzhuo.filehub.rag.dto.KbEditGrantVO;
@@ -17,6 +18,7 @@ import com.yuzhuo.filehub.rag.entity.KbMember;
 import com.yuzhuo.filehub.rag.entity.KbSpace;
 import com.yuzhuo.filehub.rag.mapper.KbEditGrantMapper;
 import com.yuzhuo.filehub.service.FileStorageService;
+import com.yuzhuo.filehub.util.PathUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -275,6 +277,35 @@ public class KbEditGrantService {
         return fileStorageService.overwriteContentInPlace(
                 fileId, new ByteArrayInputStream(bytes), user, expectedFileHash,
                 () -> requireCanEdit(kbId, fileId, user));
+    }
+
+    /**
+     * 在知识库内直接新建文本文档：先落盘到当前用户的「我的文件」，再绑定到目标知识库并触发索引。
+     * 注意不能加外层 @Transactional，避免包裹 FileStorageService 内部的分布式锁。
+     */
+    public FileVO createTextFile(String kbId, String fileName, String dir, String content,
+                                 boolean overwrite, UserPrincipal user) {
+        spaceService.requireMember(kbId, user, KbMember.ROLE_EDITOR);
+        String cleanName = PathUtil.requireSafeName(fileName);
+        if (!properties.isTextEditable(cleanName)) {
+            throw new BizException(43009, "该文件格式不支持知识库在线新建，请使用 Markdown、TXT 或代码类扩展名");
+        }
+        String text = content == null ? "" : content;
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length == 0) {
+            throw new BizException(43013, "空文档不参与知识库索引，请先输入内容再保存");
+        }
+        long maxBytes = Math.min(properties.getMaxTextEditBytes(), properties.getMaxIndexFileBytes());
+        if (bytes.length > maxBytes) {
+            throw new BizException(43010, "在线文档内容超过允许编辑的大小上限");
+        }
+        FileVO created = fileStorageService.createTextFile(cleanName, dir, text, overwrite, user);
+        Map<String, Integer> bindResult = bindingService.bindFiles(
+                kbId, new BindFilesRequest(List.of(created.fileId()), null), user);
+        if (bindResult.getOrDefault("bound", 0) <= 0) {
+            throw new BizException(43015, "文档已保存到文件库，但绑定到知识库失败，请检查文件格式与内容");
+        }
+        return created;
     }
 
     private void requireCanEdit(String kbId, String fileId, UserPrincipal user) {

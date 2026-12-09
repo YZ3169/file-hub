@@ -32,6 +32,11 @@ const apiMocks = vi.hoisted(() => ({
   listKbFileGrants: vi.fn(),
   revokeEditGrant: vi.fn(),
   uploadKbFileContent: vi.fn(),
+  createKbFileText: vi.fn(),
+  createFileText: vi.fn(),
+  saveFileText: vi.fn(),
+  saveKbFileText: vi.fn(),
+  createDownloadTicket: vi.fn(),
   createRagSession: vi.fn(),
   deleteRagSession: vi.fn(),
   fetchTextPreview: vi.fn(),
@@ -698,6 +703,34 @@ describe('KnowledgeBaseView', () => {
     expect(apiMocks.deleteKb).toHaveBeenCalledWith('kb-team')
 
     confirmSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('知识库文档页支持点击「新建文档」打开新建编辑器并直连入库', async () => {
+    apiMocks.getRagHealth.mockResolvedValue({ online: true, chatConfigured: true })
+    apiMocks.createKbFileText.mockResolvedValue({ fileId: 'f-new', fileName: 'faq.md' })
+
+    const wrapper = mount(KnowledgeBaseView)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="kb-tab-docs"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="kb-new-doc-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="text-editor-create-meta"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="text-editor-filename"]').setValue('faq')
+    await wrapper.get('[data-testid="kb-text-editor-input"]').setValue('# 常见问题\n\n内容')
+    await wrapper.get('[data-testid="kb-text-editor-save"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMocks.createKbFileText).toHaveBeenCalledWith('kb-personal', {
+      fileName: 'faq.md',
+      dir: '',
+      content: '# 常见问题\n\n内容',
+      overwrite: false,
+    })
     wrapper.unmount()
   })
 })

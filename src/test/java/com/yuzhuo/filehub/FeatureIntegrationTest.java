@@ -6,7 +6,10 @@ import com.yuzhuo.filehub.desktop.DesktopSyncService;
 import com.yuzhuo.filehub.util.HashUtil;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -60,6 +63,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         })
 @ActiveProfiles("desktop")
 @AutoConfigureMockMvc
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class FeatureIntegrationTest {
 
     private static final Path DATA_DIR;
@@ -102,6 +106,7 @@ class FeatureIntegrationTest {
     }
 
     @Test
+    @Order(1)
     @DisplayName("完整端到端新特性：预览 / 目录树 / Zip 打包 / 回收站 / 配额 / 分享转存与限次 / 改密审计 / WebDAV / 桌面同步")
     void endToEndFeatures(@TempDir Path syncDir) throws Exception {
         // 1. 注册管理员（桌面首用户）和普通用户 bob
@@ -662,6 +667,134 @@ class FeatureIntegrationTest {
                 .andExpect(jsonPath("$.data[0].enabled").value(true));
 
         assertNotNull(desktopSyncService);
+    }
+
+    @Test
+    @Order(2)
+    @DisplayName("文件库在线新建与原地编辑：支持子目录直存、同名防覆盖、乐观锁与跨账号隔离")
+    void onlineTextDocumentCreateAndEditFlow() throws Exception {
+        String aliceToken = register("editor-alice", "Pass123456").get("token").asText();
+        String bobToken = register("editor-bob", "Pass123456").get("token").asText();
+
+        // /api/file/config 暴露在线编辑大小上限与扩展名白名单
+        mvc.perform(get("/api/file/config"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.maxTextEditBytes").value(5242880))
+                .andExpect(jsonPath("$.data.textEditableExtensions").isArray());
+
+        // 1. 直接在子目录在线新建 Markdown 文档
+        MvcResult createRes = mvc.perform(post("/api/file/text")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "fileName", "plan.md",
+                                "dir", "notes/2026",
+                                "content", "# 初始计划\n\n第一行"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.fileName").value("plan.md"))
+                .andExpect(jsonPath("$.data.relativePath").value("notes/2026/plan.md"))
+                .andReturn();
+        JsonNode created = objectMapper.readTree(createRes.getResponse().getContentAsString()).get("data");
+        String fileId = created.get("fileId").asText();
+        String hashV1 = created.get("fileHash").asText();
+
+        // 目录树可见且在线内容正确
+        mvc.perform(get("/api/file/tree")
+                        .param("dir", "notes/2026")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.files[0].fileId").value(fileId));
+
+        mvc.perform(get("/api/file/" + fileId + "/download")
+                        .param("inline", "true")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_TYPE, containsString("text/plain")))
+                .andExpect(result -> assertEquals("# 初始计划\n\n第一行",
+                        result.getResponse().getContentAsString(StandardCharsets.UTF_8)));
+
+        // 2. 默认 overwrite=false 同名拦截（10009）
+        mvc.perform(post("/api/file/text")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "fileName", "plan.md",
+                                "dir", "notes/2026",
+                                "content", "会冲突",
+                                "overwrite", false))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(10009));
+
+        // 3. 显式 overwrite=true 允许覆盖同名文件
+        MvcResult overwriteRes = mvc.perform(post("/api/file/text")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "fileName", "plan.md",
+                                "dir", "notes/2026",
+                                "content", "# 覆盖后的计划",
+                                "overwrite", true))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        JsonNode overwritten = objectMapper.readTree(overwriteRes.getResponse().getContentAsString()).get("data");
+        String overwrittenId = overwritten.get("fileId").asText();
+        String hashV2 = overwritten.get("fileHash").asText();
+        assertFalse(hashV1.equals(hashV2));
+
+        // 4. 非法格式拒绝在线新建
+        mvc.perform(post("/api/file/text")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "fileName", "report.docx",
+                                "dir", "",
+                                "content", "binary"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(43009));
+
+        // 5. 原地保存编辑 + 乐观锁冲突保护 + 跨用户隔离
+        MvcResult editRes = mvc.perform(put("/api/file/" + overwrittenId + "/text")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "content", "# 覆盖后的计划\n\n已更新",
+                                "expectedFileHash", hashV2))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        String hashV3 = objectMapper.readTree(editRes.getResponse().getContentAsString())
+                .get("data").get("fileHash").asText();
+        assertFalse(hashV2.equals(hashV3));
+
+        // 过期 expectedFileHash 触发 43013 冲突保护
+        mvc.perform(put("/api/file/" + overwrittenId + "/text")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "content", "陈旧覆盖",
+                                "expectedFileHash", hashV2))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(43013));
+
+        // 其他用户越权编辑返回 10005（不暴露存在性）
+        mvc.perform(put("/api/file/" + overwrittenId + "/text")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "content", "越权修改"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(10005));
+
+        // 非文本文件拒绝原地文本编辑
+        String pdfId = uploadSmallFile(aliceToken, "manual.pdf", "", "%PDF-1.4");
+        mvc.perform(put("/api/file/" + pdfId + "/text")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("content", "not text"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(43009));
     }
 
     private JsonNode register(String username, String password) throws Exception {
