@@ -58,10 +58,10 @@ Spring Boot 3 (Java 17)  ── Spring Security / Bearer / 限流 / 审计 / 指
 
 ```bash
 WIX_BIN=D:/Tools/wix314 bash scripts/package-desktop.sh
-# 产物：build/desktop/dist/FileHub/FileHub.exe 与 build/desktop/dist/FileHub-1.1.1.msi
+# 产物：build/desktop/dist/FileHub/FileHub.exe 与 build/desktop/dist/FileHub-1.1.2.msi
 ```
 
-将 `pom.xml` 版本与标签对齐后推 tag（`git tag v1.1.1 && git push origin v1.1.1`），`.github/workflows/release-desktop.yml` 会自动构建并发布 MSI 与便携 ZIP。
+将 `pom.xml` 版本与标签对齐后推 tag（`git tag v1.1.2 && git push origin v1.1.2`），`.github/workflows/release-desktop.yml` 会自动构建并发布 MSI 与便携 ZIP。
 
 </details>
 
@@ -92,7 +92,7 @@ WIX_BIN=D:/Tools/wix314 bash scripts/package-desktop.sh
    bash scripts/build-client.sh "https://机器名.网络名.ts.net"
    ```
    产物在 `build/client/`：
-   - `FileHub-client-1.1.1.msi`（约 884 KB，中文向导安装，选择上级目录时自动建 `FileHubClient` 子目录，自动建桌面/开始菜单快捷方式，无需管理员权限）
+   - `FileHub-client-1.1.2.msi`（约 884 KB，中文向导安装，选择上级目录时自动建 `FileHubClient` 子目录，自动建桌面/开始菜单快捷方式，无需管理员权限）
    - `FileHub-client-win64.zip`（约 288 KB，便携免安装版）
 
    打包成功后，`build/client/public/` 会同步生成安装包与 `SHA256SUMS`，Compose 通过只读挂载提供 `/downloads/*`，Docker 下载页 `/download.html` 会自动显示「联机版 · 连接本站」及文件大小与 SHA-256 校验值；缺少 WiX 时仅提供 ZIP。单机版入口仍指向 GitHub Releases。
@@ -129,7 +129,7 @@ mysql -uroot -p < src/main/resources/schema.sql
 export MYSQL_PWD='数据库口令'
 export FILE_HUB_ADMIN_PASSWORD='管理员口令（至少8位）'
 mvn clean package -DskipTests
-java -Dfile.encoding=UTF-8 -jar target/file-hub-1.1.1.jar
+java -Dfile.encoding=UTF-8 -jar target/file-hub-1.1.2.jar
 # -> http://127.0.0.1:8081（Vue 工作台） | /classic.html（原始单页演示）
 
 # 3. 前端开发与构建（build 直接输出到 ../src/main/resources/static/）

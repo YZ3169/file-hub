@@ -19,7 +19,7 @@ public class OpenApiConfig {
     public static final String BEARER = "bearerToken";
 
     @Bean
-    public OpenAPI fileHubOpenAPI(@Value("${info.app.version:1.1.1}") String appVersion) {
+    public OpenAPI fileHubOpenAPI(@Value("${info.app.version:1.1.2}") String appVersion) {
         return new OpenAPI()
                 .info(new Info()
                         .title("file-hub API")
